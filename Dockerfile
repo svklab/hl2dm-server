@@ -2,30 +2,44 @@
 #
 # HL2DM (Half-Life 2: Deathmatch) dedicated server - Debian 13 trixie
 #
-# Image: svk2907/hl2dm-server-2026-v1.0:latest
+# Image:  svk2907/hl2dm-server-2026-v1.0:latest
 # Source: https://github.com/svklab/hl2dm-server
 #
-# Layout, launch principles and the SRCDS_* interface are UNCHANGED from
-# 2026-10-v1: non-root user steam (UID/GID 1000), game content fetched by
-# SteamCMD into the mounted volume, configs deployed from /opt/hl2dm-defaults,
-# entrypoint /home/steam/run.sh, STOPSIGNAL SIGINT -> console quit.
+# Layout, launch principles and the SRCDS_* interface are UNCHANGED from the
+# previous builds of this image: non-root user steam (UID/GID 1000), game
+# content fetched by SteamCMD into the mounted volume, configs deployed from
+# /opt/hl2dm-defaults, entrypoint /home/steam/run.sh, STOPSIGNAL SIGINT ->
+# console quit.
 #
-# What is different in v1.0:
-#   - two-stage build: SteamCMD is prepared in a builder stage, so the runtime
-#     image does not contain curl or the build-only tooling;
-#   - the 32-bit libcurl runtime is installed, which removes the
-#     "libcurl.so: cannot open shared object file" message from the crash
-#     reporter and makes replay_srv.so loadable;
-#   - the health probe understands IPv4 and IPv6 sockets, matches only the
-#     local address, and rejects zombie servers;
-#   - run.sh validates ports/numbers and the volume before touching SteamCMD,
-#     escapes quoted cvar values, and terminates the whole SteamCMD process
-#     tree on a stop during installation;
-#   - packages are fully upgraded at build time and the OCI labels carry
-#     version, revision, creation time, source and documentation pointers.
+# What is different in the 2026-11-28 refresh of 2026-v1.0:
+#   - the base is pulled again and every package is brought to the current
+#     trixie level with `apt-get full-upgrade`; the build FAILS if anything is
+#     left upgradable, so a published image cannot silently ship stale
+#     packages. The 2026-11-10 build shipped openssl 3.5.7-1~deb13u3 (open HIGH
+#     advisories), krb5 1.21.3-5+deb13u1 (14 HIGH CVEs fixed in u2) and libc6
+#     2.41-12+deb13u4; current trixie is 3.5.9, u2 and u5;
+#   - the SteamCMD self-update at build time is verified (3 attempts, then the
+#     build fails) instead of best-effort: a preloaded SteamCMD that cannot run
+#     would make every container start slower, not faster;
+#   - /etc/hl2dm-release records version, revision, build time, base digest and
+#     the package state, so a running container can be identified;
+#   - the OCI labels carry the base digest too;
+#   - USER is numeric (1000:1000) so orchestrators that cannot resolve the
+#     steam name (Kubernetes runAsNonRoot with a strict policy) accept it;
+#   - HEALTHCHECK has a start interval: during the 30 min start period the
+#     probe runs every 10 s instead of every 30 s, so a warm start reports
+#     healthy sooner;
+#   - the entrypoint repairs an incomplete game install, checks free space
+#     before a first download and loads mapcycle without the
+#     "cfg/cfg/mapcycle.txt was not found" warning;
+#   - the health probe ties the bound UDP socket to srcds_linux through
+#     /proc/<pid>/fd instead of trusting any socket on that port.
+#
+# server.cfg, mapcycle.txt and motd.txt are UNCHANGED.
 #
 # The base image is deliberately not pinned so a rebuild picks up Debian
-# security updates. For a reproducible build, pass a digest:
+# security updates; the build then upgrades every installed package. For a
+# reproducible build, pass a digest:
 #     docker build --build-arg BASE_IMAGE=debian:trixie-slim@sha256:... .
 #
 # Game content is NOT baked in. SteamCMD fetches app 232370 on first start
@@ -41,6 +55,11 @@ ARG BASE_IMAGE=debian:trixie-slim
 # it into the image keeps phase 1/2 at startup a fast version check. Only the
 # resulting /home/steam/steamcmd and /home/steam/.steam trees are copied into
 # the final image; curl, the i386 toolchain and the apt lists stay behind.
+#
+# The SteamCMD tree is kept complete (linux32, linux64, package, siteserverui):
+# trimming it looks like a size win but makes the first container start
+# re-download and re-extract the packages the self-update needs, which is
+# exactly the delay this stage exists to avoid.
 # =============================================================================
 FROM ${BASE_IMAGE} AS steamcmd
 
@@ -58,7 +77,8 @@ RUN set -eux; \
     export LANG=C LC_ALL=C; \
     dpkg --add-architecture i386; \
     apt-get -o Acquire::Retries=3 update; \
-    apt-get -y install --no-install-recommends \
+    apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; \
+    apt-get -y --no-install-recommends install \
         ca-certificates \
         curl \
         locales \
@@ -70,17 +90,36 @@ RUN set -eux; \
     locale-gen en_US.UTF-8; \
     mkdir -p "${STEAMCMD_DIR}" "${HOME}/.steam/sdk32"; \
     tmp="$(mktemp -d)"; \
-    curl -fsSL --retry 5 --retry-delay 2 \
-         -o "${tmp}/steamcmd_linux.tar.gz" \
-         "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz"; \
+    ok=0; \
+    for attempt in 1 2 3; do \
+        if curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+                -o "${tmp}/steamcmd_linux.tar.gz" \
+                "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz" \
+           && tar -tzf "${tmp}/steamcmd_linux.tar.gz" >/dev/null; then \
+            ok=1; break; \
+        fi; \
+        echo "SteamCMD download attempt ${attempt} failed, retrying..." >&2; \
+        sleep 3; \
+    done; \
+    [ "${ok}" = 1 ] || { echo "FATAL: cannot download SteamCMD" >&2; exit 1; }; \
     tar -xzf "${tmp}/steamcmd_linux.tar.gz" -C "${STEAMCMD_DIR}"; \
     rm -rf "${tmp}"; \
     chmod +x "${STEAMCMD_DIR}/steamcmd.sh"; \
-    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
-        "${STEAMCMD_DIR}/steamcmd.sh" +login anonymous +quit \
-        || echo "warning: steamcmd self-update at build time failed; runtime will retry"; \
+    ok=0; \
+    for attempt in 1 2 3; do \
+        if LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+                "${STEAMCMD_DIR}/steamcmd.sh" +login anonymous +quit; then \
+            ok=1; break; \
+        fi; \
+        echo "SteamCMD self-update attempt ${attempt} failed, retrying..." >&2; \
+        sleep 5; \
+    done; \
+    [ "${ok}" = 1 ] || { echo "FATAL: SteamCMD self-update failed" >&2; exit 1; }; \
+    test -x "${STEAMCMD_DIR}/linux32/steamcmd"; \
+    test -s "${STEAMCMD_DIR}/linux32/steamclient.so"; \
     ln -sfn "${STEAMCMD_DIR}/linux32/steamclient.so" "${HOME}/.steam/sdk32/steamclient.so"; \
     rm -rf "${HOME}/.steam/steam/logs" "${STEAMCMD_DIR}/linux32/logs"; \
+    apt-get -y --purge autoremove; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
@@ -90,6 +129,7 @@ RUN set -eux; \
 FROM ${BASE_IMAGE}
 
 ARG BASE_IMAGE
+ARG BASE_DIGEST=unknown
 ARG VERSION=2026-v1.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
@@ -97,6 +137,7 @@ ARG CREATED=1970-01-01T00:00:00Z
 LABEL org.opencontainers.image.title="HL2DM dedicated server 2026-v1.0" \
       org.opencontainers.image.description="Half-Life 2 Deathmatch dedicated server (SRCDS) on Debian 13 trixie-slim; SteamCMD preloaded, game content fetched at runtime" \
       org.opencontainers.image.base.name="${BASE_IMAGE}" \
+      org.opencontainers.image.base.digest="${BASE_DIGEST}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
@@ -138,14 +179,16 @@ ENV LANG=en_US.UTF-8 \
 # warning out of the console. The server itself links no ncurses symbols.
 #
 # The base is fully upgraded here so the image contains the current trixie
-# packages, not whatever the base tag happened to hold at build time.
+# packages, not whatever the base tag happened to hold at build time. The
+# simulation at the end is a hard gate: if apt still sees an upgradable
+# package the build stops instead of publishing a stale image.
 ARG DEBIAN_FRONTEND=noninteractive
 RUN set -eux; \
     export LANG=C LC_ALL=C; \
     dpkg --add-architecture i386; \
     apt-get -o Acquire::Retries=3 update; \
-    apt-get -y upgrade; \
-    apt-get -y install --no-install-recommends \
+    apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; \
+    apt-get -y --no-install-recommends -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef install \
         ca-certificates \
         tzdata \
         locales \
@@ -159,15 +202,15 @@ RUN set -eux; \
         libncurses6:i386; \
     ln -sfn libtinfo.so.6 /usr/lib/i386-linux-gnu/libtinfo.so.5; \
     ln -sfn libncurses.so.6 /usr/lib/i386-linux-gnu/libncurses.so.5; \
-    apt-get clean; \
-    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
-
-# ----------------------------------------------------------------- locale
-RUN set -eux; \
-    export LANG=C LC_ALL=C; \
     sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen; \
     locale-gen en_US.UTF-8; \
-    update-locale LANG=en_US.UTF-8
+    update-locale LANG=en_US.UTF-8; \
+    apt-get -y --purge autoremove; \
+    apt-get -s -o Debug::NoLocking=1 full-upgrade > /tmp/apt-upgrade.txt; \
+    grep -qx '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.' /tmp/apt-upgrade.txt; \
+    rm -f /tmp/apt-upgrade.txt; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 # ---------------------------------------------------------------- steam user
 RUN set -eux; \
@@ -187,7 +230,7 @@ RUN set -eux; \
 # running server must not be able to rewrite its own defaults, and a compromise
 # of the game process must not be able to persist there.
 #
-# server.cfg, mapcycle.txt and motd.txt are UNCHANGED from 2026-10-v1.
+# server.cfg, mapcycle.txt and motd.txt are UNCHANGED.
 COPY cfg/ ${HL2DM_DEFAULT_DIR}/
 RUN set -eux; \
     chown -R root:root "${HL2DM_DEFAULT_DIR}"; \
@@ -198,7 +241,9 @@ RUN set -eux; \
 COPY run.sh healthcheck.sh ${STEAM_HOME}/
 RUN set -eux; \
     chown root:root "${STEAM_HOME}/run.sh" "${STEAM_HOME}/healthcheck.sh"; \
-    chmod 0755 "${STEAM_HOME}/run.sh" "${STEAM_HOME}/healthcheck.sh"
+    chmod 0755 "${STEAM_HOME}/run.sh" "${STEAM_HOME}/healthcheck.sh"; \
+    sh -n "${STEAM_HOME}/run.sh"; \
+    sh -n "${STEAM_HOME}/healthcheck.sh"
 
 # ------------------------------------------------------- preloaded SteamCMD
 # Copied from the builder stage with the runtime UID/GID. The SteamCMD tree is
@@ -211,7 +256,25 @@ RUN set -eux; \
             "${STEAM_HOME}/.steam/sdk32/steamclient.so"; \
     chown -h "${STEAM_USER}:${STEAM_USER}" "${STEAM_HOME}/.steam/sdk32/steamclient.so"
 
-USER ${STEAM_USER}
+# ------------------------------------------------------------ release record
+# Tiny, readable fingerprint of the build. `docker run --rm --entrypoint cat
+# <image> /etc/hl2dm-release` answers "which build is this and is it current?".
+RUN set -eux; \
+    { \
+        echo "IMAGE=svk2907/hl2dm-server-2026-v1.0"; \
+        echo "VERSION=${VERSION}"; \
+        echo "REVISION=${REVISION}"; \
+        echo "CREATED=${CREATED}"; \
+        echo "BASE=${BASE_IMAGE}"; \
+        echo "BASE_DIGEST=${BASE_DIGEST}"; \
+        echo "PACKAGES=fully-upgraded-at-build"; \
+        echo "STEAMCMD=preloaded-self-updated"; \
+    } > /etc/hl2dm-release; \
+    chmod 0444 /etc/hl2dm-release
+
+# Numeric on purpose: the name steam is only cosmetic and some orchestrators
+# refuse to start an image whose USER is not numeric.
+USER 1000:1000
 WORKDIR ${STEAM_HOME}
 
 EXPOSE 27015/udp 27015/tcp 27005/udp
@@ -224,8 +287,10 @@ STOPSIGNAL SIGINT
 # A first install downloads ~895 MB. 30 minutes covers ~0.5 MB/s; a slower CDN
 # can be accommodated with `docker run --health-start-period=...` or the
 # compose healthcheck override. The probe is only healthy once srcds_linux is
-# running AND the game UDP port is bound.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=1800s --retries=3 \
+# running AND the game UDP port is bound by that process. The start interval
+# makes the probe run every 10 s during the start period, so a warm start flips
+# to healthy quickly instead of waiting up to 30 s for the next interval.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=1800s --start-interval=10s --retries=3 \
     CMD ["/home/steam/healthcheck.sh"]
 
 ENTRYPOINT ["/home/steam/run.sh"]

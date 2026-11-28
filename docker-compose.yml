@@ -7,10 +7,15 @@ services:
         VERSION: "2026-v1.0"
         REVISION: "${REVISION:-unknown}"
         CREATED: "${CREATED:-1970-01-01T00:00:00Z}"
+        BASE_DIGEST: "${BASE_DIGEST:-unknown}"
     image: svk2907/hl2dm-server-2026-v1.0:latest
     platform: linux/amd64
     container_name: hl2dm-server
     restart: unless-stopped
+    # tini as PID 1: the entrypoint only reaps the processes it waits for;
+    # SteamCMD and the engine can leave orphans, and nothing else in the image
+    # is guaranteed to reap them.
+    init: true
     # The entrypoint sets STOPSIGNAL SIGINT; repeat it here so the behaviour
     # survives anyone overriding the image default. 15 s leaves room for the
     # console 'quit' plus the forced-stop fallback.
@@ -31,9 +36,28 @@ services:
       # Uncomment to skip SteamCMD entirely: no network, starts in a few seconds.
       # Trade-off: the server will not pick up game updates by itself.
       # SRCDS_APP_UPDATE: "0"
-    # Hardening: the server never needs to gain privileges.
+    # Mirrors the image defaults. start_interval needs Docker Engine 25+ (API
+    # 1.44+); older engines ignore the field and fall back to interval.
+    healthcheck:
+      test: ["CMD", "/home/steam/healthcheck.sh"]
+      interval: 30s
+      timeout: 5s
+      start_period: 1800s
+      start_interval: 10s
+      retries: 3
+    # Hardening: the server never needs to gain privileges. Binding 27015 as a
+    # non-root user needs no capability at all, so drop the default set too.
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # The game writes its own logs into the volume; docker logs would otherwise
+    # grow without bound on the host.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   hl2dm_data:

@@ -1,6 +1,6 @@
 #!/bin/sh
 # =============================================================================
-#  HL2DM dedicated server - startup script (v1.0)
+#  HL2DM dedicated server - startup script (2026-v1.0, refresh 2026-11-28)
 #
 #  Game content is NOT baked into the image. On first start SteamCMD fetches
 #  app 232370 into $HL2DM_INSTALL_DIR, which is expected to be a mounted
@@ -32,6 +32,15 @@
 #    SRCDS_APP_UPDATE=0  skip SteamCMD entirely and use the content already on
 #                        the volume (offline start; fails if none is present).
 #    SRCDS_EXTRA_ARGS    extra command-line arguments passed to srcds_run.
+#
+#  Robustness added in the 2026-11-28 refresh:
+#    - free space on the content volume is checked before a first download,
+#      so a full disk produces one clear message instead of a failed transfer;
+#    - an incomplete install left behind by an interrupted download is repaired
+#      with `app_update ... validate` automatically;
+#    - SteamCMD retries back off (5 s, 15 s, 30 s) instead of a fixed 5 s;
+#    - mapcycle is passed without the cfg/ prefix, which removes the harmless
+#      "('cfg/cfg/mapcycle.txt' was not found.)" line from the console.
 # =============================================================================
 set -eu
 
@@ -144,6 +153,21 @@ else
         || die "SRCDS_APP_UPDATE=0 but ${HL2DM_INSTALL_DIR}/srcds_run is missing; remove the variable or mount the volume with game content."
 fi
 
+# Free space in MB on the filesystem holding the given directory. Prints
+# nothing when df cannot answer, so callers can treat "unknown" as "continue".
+free_mb() {
+    df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
+}
+
+# An install is complete when the engine launcher and the game info file are
+# both present. SteamCMD writes them last-ish; an interrupted app_update can
+# leave srcds_run plus a half-populated hl2mp tree behind.
+install_is_complete() {
+    [ -x "${HL2DM_INSTALL_DIR}/srcds_run" ] \
+        && [ -f "${HL2DM_INSTALL_DIR}/hl2mp/gameinfo.txt" ] \
+        && [ -f "${HL2DM_INSTALL_DIR}/hl2mp/steam.inf" ]
+}
+
 # Escape a value for safe use as a sed replacement.
 esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 
@@ -177,6 +201,7 @@ steamcmd_pid=""
 # Terminate the active SteamCMD process and any steamcmd/steamerrorreporter
 # children. steamcmd.sh runs the real client as a child, so killing only the
 # shell wrapper can leave the download running.
+# shellcheck disable=SC2329 # called from shutdown(), which the signal trap invokes
 kill_steamcmd_tree() {
     _pid="${1:-}"
     if [ -n "$_pid" ]; then
@@ -207,6 +232,7 @@ kill_steamcmd_tree() {
 }
 
 # Kill the server tree outright - used only when the graceful quit timed out.
+# shellcheck disable=SC2329 # called from shutdown(), which the signal trap invokes
 force_stop() {
     log "server did not quit in time - terminating it"
     [ -n "$srv_pid" ] && kill -TERM "$srv_pid" 2>/dev/null || true
@@ -236,6 +262,7 @@ force_stop() {
 # The trap is installed BEFORE the download phases so that `docker stop` is
 # honoured while steamcmd is still fetching content, not just once the server
 # is up.
+# shellcheck disable=SC2329 # installed with trap INT TERM below
 shutdown() {
     trap '' INT TERM
 
@@ -271,6 +298,23 @@ shutdown() {
 }
 trap shutdown INT TERM
 
+# ------------------------------------------------------------ free space check
+# A first install needs ~895 MB of game content plus SteamCMD's staging area.
+# Fail before the transfer starts rather than halfway through it. An existing
+# install only needs room for the update delta.
+if [ "${SRCDS_APP_UPDATE:-1}" = "1" ]; then
+    if install_is_complete; then
+        _need_mb=300
+    else
+        _need_mb=1200
+    fi
+    _free_mb="$(free_mb "$HL2DM_INSTALL_DIR")"
+    if [ -n "${_free_mb}" ] && [ "${_free_mb}" -lt "${_need_mb}" ]; then
+        die "${HL2DM_INSTALL_DIR} has ${_free_mb} MB free, ${_need_mb} MB required; free space on the volume and start again"
+    fi
+    log "free space   : ${_free_mb:-unknown} MB on the game volume (need ~${_need_mb} MB)"
+fi
+
 # ------------------------------------------------------------ 1. fetch content
 # SteamCMD is run in two explicit phases so the log says plainly what is being
 # downloaded:
@@ -281,7 +325,7 @@ trap shutdown INT TERM
 #
 # force_install_dir MUST precede login, otherwise SteamCMD aborts with
 # "Please use force_install_dir before logon!" and downloads nothing.
-max_attempts=3
+max_attempts=4
 
 # Run steamcmd with the given arguments, retrying a few times. SteamCMD streams
 # its progress with carriage returns, which look like one frozen line in
@@ -313,12 +357,19 @@ run_steamcmd() {
         fi
 
         steamcmd_pid=""
-        _attempt=$((_attempt + 1))
-        if [ "$_attempt" -gt "$max_attempts" ]; then
+        if [ "$_attempt" -ge "$max_attempts" ]; then
             die "SteamCMD failed during ${_label} after ${max_attempts} attempts"
         fi
-        log "SteamCMD failed during ${_label}, retrying ($((_attempt - 1))/${max_attempts}) in 5s..."
-        sleep 5
+        # Back off: 5 s, 15 s, then 30 s. Steam's CDN can be busy, and hammering
+        # it in a tight retry loop only makes the next attempt fail too.
+        case "$_attempt" in
+            1) _delay=5 ;;
+            2) _delay=15 ;;
+            *) _delay=30 ;;
+        esac
+        log "SteamCMD failed during ${_label}, retrying in ${_delay}s..."
+        _attempt=$((_attempt + 1))
+        sleep "$_delay"
     done
 }
 
@@ -351,12 +402,29 @@ else
     log "SRCDS_APP_UPDATE=0 - not contacting Steam, using content already on disk"
 fi
 
+# An interrupted download (docker stop, full disk, dropped CDN connection) can
+# leave srcds_run behind with a half-populated hl2mp tree. A plain manifest
+# check may not notice; ask SteamCMD for one full validation so the container
+# repairs itself instead of failing with "game content is incomplete" and
+# leaving the operator to guess which switch to set.
+if [ "${SRCDS_APP_UPDATE:-1}" = "1" ] && ! install_is_complete; then
+    warn "game content is incomplete after the update - running a full validation to repair it"
+    run_steamcmd "game content repair" \
+        +force_install_dir "$HL2DM_INSTALL_DIR" \
+        +login anonymous \
+        +app_update "$SRCDS_APP_ID" validate \
+        +quit
+fi
+
 GAME_DIR="$HL2DM_INSTALL_DIR/hl2mp"
 [ -x "$HL2DM_INSTALL_DIR/srcds_run" ] || die "$HL2DM_INSTALL_DIR/srcds_run missing"
 [ -d "$GAME_DIR" ] || die "game content is incomplete: ${GAME_DIR} missing"
 mkdir -p "$GAME_DIR/cfg" "$GAME_DIR/logs"
 
 log "content ready: $(du -sm "$HL2DM_INSTALL_DIR" 2>/dev/null | cut -f1) MB at $HL2DM_INSTALL_DIR"
+if [ -r "$GAME_DIR/steam.inf" ]; then
+    log "game build   : $(sed -n 's/^PatchVersion=//p' "$GAME_DIR/steam.inf" | head -n 1)"
+fi
 
 # ------------------------------------------- 2. build the effective cfg files
 # Everything is baked into the image and deployed from there on every start.
@@ -470,6 +538,10 @@ log "locale       : ${LANG:-unset}"
 # writes 'quit' into that FIFO. The engine exits cleanly (exit code 0, logs
 # closed) and `docker stop` no longer ends in a SIGKILL. If the engine does not
 # quit within SRCDS_STOP_TIMEOUT seconds it is terminated the hard way.
+# NOTE 4: +mapcyclefile is relative to the game directory. The engine looks in
+# hl2mp/cfg first, so "mapcycle.txt" resolves to cfg/mapcycle.txt; passing
+# "cfg/mapcycle.txt" makes it look for cfg/cfg/mapcycle.txt first and log a
+# harmless but confusing "('cfg/cfg/mapcycle.txt' was not found.)" line.
 set_state running
 
 rm -f "$CONSOLE_FIFO"
@@ -482,7 +554,7 @@ SRCDS_CMD="stty -onlcr 2>/dev/null || true; exec ./srcds_run -game hl2mp -consol
 -port ${SRCDS_PORT} -clientport ${SRCDS_CLIENT_PORT} \
 -tickrate ${SRCDS_TICKRATE} -maxplayers ${SRCDS_MAXPLAYERS} \
 +ip ${SRCDS_IP} +hostport ${SRCDS_PORT} +clientport ${SRCDS_CLIENT_PORT} \
-+motdfile motd.txt +exec server.cfg +mapcyclefile cfg/mapcycle.txt \
++motdfile motd.txt +exec server.cfg +mapcyclefile mapcycle.txt \
 +map ${SRCDS_MAP} +mp_teamplay 0 ${SRCDS_EXTRA_ARGS:-}"
 
 srv_pid=""
