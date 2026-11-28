@@ -385,8 +385,9 @@ docker run -d \
 
 The entrypoint redeploys `server.cfg`, `mapcycle.txt` and `motd.txt` from the
 image on every start (same content as before), so no manual config migration is
-needed. The previous build is kept on Docker Hub as the tag `2026-11-10` for a
-quick rollback.
+needed. Only the `latest` tag is published; to return to the previous build,
+check out commit `7a320a0` and run `make build` (the sources are in this
+repository).
 
 ## Notes
 
