@@ -4,11 +4,11 @@ services:
       context: .
       pull: true
       args:
-        VERSION: "2026-v1.0"
+        VERSION: "2026-v1.1"
         REVISION: "${REVISION:-unknown}"
         CREATED: "${CREATED:-1970-01-01T00:00:00Z}"
         BASE_DIGEST: "${BASE_DIGEST:-unknown}"
-    image: svk2907/hl2dm-server-2026-v1.0:latest
+    image: svk2907/hl2dm-server-2026-v1.1:latest
     platform: linux/amd64
     container_name: hl2dm-server
     restart: unless-stopped
@@ -23,10 +23,13 @@ services:
     stop_grace_period: 15s
     ports:
       - "27015:27015/udp"
-      - "27015:27015/tcp"
+      - "127.0.0.1:27015:27015/tcp"
       - "27005:27005/udp"
     volumes:
       - hl2dm_data:/home/steam/hl2dm_server
+    env_file:
+      - path: "${HL2DM_ENV_FILE:-/home/svk/ai-dir/hl2dm-rcon.env}"
+        required: false
     environment:
       SRCDS_HOSTNAME: "HL2DM Server -- Happy gaming"
       SRCDS_MAXPLAYERS: "12"

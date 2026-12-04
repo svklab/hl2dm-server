@@ -1,20 +1,27 @@
-IMAGE   ?= svk2907/hl2dm-server-2026-v1.0
+IMAGE   ?= svk2907/hl2dm-server-2026-v1.1
 TAG     ?= latest
-VERSION ?= 2026-v1.0
+VERSION ?= 2026-v1.1
 REVISION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 CREATED  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-BASE_IMAGE ?= debian:trixie-slim
-# Digest of the locally pulled base, recorded in the image labels so a running
-# container can be traced back to the exact Debian snapshot it was built from.
-BASE_DIGEST ?= $(shell docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' $(BASE_IMAGE) 2>/dev/null | sed 's/^.*@//' | sed 's/^$$/unknown/')
+BASE_IMAGE ?= debian:trixie
+ENV_FILE ?= /home/svk/ai-dir/hl2dm-rcon.env
+BASE_DIGEST := $(shell docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' $(BASE_IMAGE) 2>/dev/null | sed 's/^.*@//')
+BASE_REF = $(BASE_IMAGE)@$(BASE_DIGEST)
 
 .PHONY: build lint test run push release clean
 
-# --pull makes the build pick up the latest debian:trixie-slim; the Dockerfile
-# then runs `apt-get full-upgrade` and fails the build if any package is left
-# upgradable, so the image cannot be published with stale packages.
+# Pull first and use the resolved digest for both FROM and the OCI label.
+# Re-execute APT even when the digest has not changed since the last build.
 build:
-	docker build --pull --platform linux/amd64 \
+	docker pull --platform linux/amd64 "$(BASE_IMAGE)"
+	$(MAKE) build-image
+
+.PHONY: build-image
+build-image:
+	test -n "$(BASE_DIGEST)"
+	docker build --pull --no-cache --platform linux/amd64 \
+		--build-arg BASE_IMAGE="$(BASE_IMAGE)" \
+		--build-arg BASE_REF="$(BASE_REF)" \
 		--build-arg VERSION="$(VERSION)" \
 		--build-arg REVISION="$(REVISION)" \
 		--build-arg CREATED="$(CREATED)" \
@@ -24,13 +31,13 @@ build:
 # DL3008 (pin apt versions) is ignored on purpose: the build is supposed to
 # take the current trixie packages and then proves it upgraded all of them.
 lint:
-	docker run --rm -i --entrypoint hadolint hadolint/hadolint --ignore DL3008 - < Dockerfile
-	docker run --rm -v "$(CURDIR)":/mnt -w /mnt koalaman/shellcheck:stable \
-		run.sh healthcheck.sh
+	docker run --rm --env-file "$(ENV_FILE)" -i --entrypoint hadolint hadolint/hadolint --ignore DL3008 - < Dockerfile
+	docker run --rm --env-file "$(ENV_FILE)" -v "$(CURDIR)":/mnt -w /mnt koalaman/shellcheck:stable \
+		run.sh healthcheck.sh addons-src/prepare.sh
 
 # Image-level smoke test: no network, no volume, no game content needed.
 test:
-	docker run --rm --entrypoint /bin/sh "$(IMAGE):$(TAG)" -c '\
+	docker run --rm --env-file "$(ENV_FILE)" --entrypoint /bin/sh "$(IMAGE):$(TAG)" -c '\
 		set -e; \
 		sh -n /home/steam/run.sh; \
 		sh -n /home/steam/healthcheck.sh; \
@@ -52,33 +59,50 @@ test:
 		! command -v curl >/dev/null 2>&1; \
 		test -z "$$(ls -A /var/lib/apt/lists)"; \
 		test -z "$$(ls -A /var/cache/apt/archives)"; \
-		dpkg --audit; \
+		test -z "$$(dpkg --audit)"; \
 		echo "smoke test OK"'
+	@if [ "$(VERSION)" != "2026-v1.0" ]; then \
+		docker run --rm --env-file "$(ENV_FILE)" --entrypoint /bin/sh "$(IMAGE):$(TAG)" -ec '\
+			cd /opt/hl2dm-addons; \
+			test ! -w .; test -r addons/metamod.vdf; \
+			test -r addons/sourcemod/bin/sourcemod.2.hl2dm.so; \
+			test ! -e addons/sourcemod/plugins/xfix.smx; \
+			printf "%s  %s\n" 6c0622cb46973af4d28885a29ac1264adfe289fe05e22287bb1d10a23f0b8a10 addons/sourcemod/plugins/sodstats.smx | sha256sum -c -'; \
+	fi
 	@echo "--- invalid input is rejected before SteamCMD is touched"
-	@docker run --rm -e SRCDS_PORT=notanumber "$(IMAGE):$(TAG)" 2>&1 | grep -q "SRCDS_PORT must be a number" \
+	@docker run --rm --env-file "$(ENV_FILE)" -e SRCDS_PORT=notanumber "$(IMAGE):$(TAG)" 2>&1 | grep -q "SRCDS_PORT must be a number" \
 		&& echo "validation test OK"
 	@echo "--- missing content with SRCDS_APP_UPDATE=0 is reported clearly"
-	@docker run --rm -e SRCDS_APP_UPDATE=0 "$(IMAGE):$(TAG)" 2>&1 | grep -q "SRCDS_APP_UPDATE=0 but .*srcds_run is missing" \
+	@docker run --rm --env-file "$(ENV_FILE)" -e SRCDS_APP_UPDATE=0 "$(IMAGE):$(TAG)" 2>&1 | grep -q "SRCDS_APP_UPDATE=0 but .*srcds_run is missing" \
 		&& echo "offline-start test OK"
 	@echo "--- health probe is unhealthy without a server"
-	@! docker run --rm --entrypoint /home/steam/healthcheck.sh "$(IMAGE):$(TAG)" >/dev/null 2>&1 \
+	@status=0; docker run --rm --env-file "$(ENV_FILE)" --entrypoint /home/steam/healthcheck.sh "$(IMAGE):$(TAG)" >/dev/null 2>&1 || status=$$?; \
+		test "$$status" -eq 1 \
 		&& echo "healthcheck test OK"
 
 run:
-	docker run --rm -it --name hl2dm-server \
-		-p 27015:27015/udp -p 27015:27015/tcp -p 27005:27005/udp \
+	docker run --rm -it --name hl2dm-server --env-file "$(ENV_FILE)" \
+		-p 27015:27015/udp -p 127.0.0.1:27015:27015/tcp -p 27005:27005/udp \
 		-v hl2dm_data:/home/steam/hl2dm_server \
 		"$(IMAGE):$(TAG)"
 
 # The version is already part of the repository name
-# (hl2dm-server-2026-v1.0), so only the latest tag is published.
+# (hl2dm-server-2026-v1.1), so only the latest tag is published.
 push:
 	docker push "$(IMAGE):$(TAG)"
 
 # Same image, but pushed with full provenance and an SBOM attached; Docker Hub
 # then shows where the image was built and which packages it contains.
 release:
-	docker buildx build --pull --platform linux/amd64 \
+	docker pull --platform linux/amd64 "$(BASE_IMAGE)"
+	$(MAKE) release-image
+
+.PHONY: release-image
+release-image:
+	test -n "$(BASE_DIGEST)"
+	docker buildx build --pull --no-cache --platform linux/amd64 \
+		--build-arg BASE_IMAGE="$(BASE_IMAGE)" \
+		--build-arg BASE_REF="$(BASE_REF)" \
 		--build-arg VERSION="$(VERSION)" \
 		--build-arg REVISION="$(REVISION)" \
 		--build-arg CREATED="$(CREATED)" \

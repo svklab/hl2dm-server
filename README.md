@@ -1,46 +1,26 @@
-# Half-Life 2 Deathmatch Server (2026-v1.0)
+# Half-Life 2 Deathmatch Server (2026-v1.1)
 
-**HL2DM dedicated server** (Valve App ID `232370`) on **Debian 13 (trixie-slim)**.
-Pull and play — no SteamCMD setup, no 32-bit library hunting, no multi-gigabyte
-image download.
+**HL2DM dedicated server** (Valve App ID `232370`) on **Debian 13**
+(`debian:trixie`) with preloaded SteamCMD and in-game rankings.
 
-This is the `svk2907/hl2dm-server-2026-v1.0:latest` image, **rebuilt on
-2026-11-28**. The launch principles, layout, config handling, volume contract
-and the `SRCDS_*` interface are **unchanged**; `server.cfg`, `mapcycle.txt` and
-`motd.txt` are byte-identical to the previous build.
+Image: [`svk2907/hl2dm-server-2026-v1.1:latest`](https://hub.docker.com/r/svk2907/hl2dm-server-2026-v1.1).
+The entrypoint, game volume, `SRCDS_*` interface and graceful shutdown carry over
+from v1.0. The bundled `server.cfg`, `mapcycle.txt` and `motd.txt` are byte-identical.
 
-## What changed in the 2026-11-28 refresh
+## What's new in v1.1
 
-The image keeps its name and tag: `latest` was republished on a current Debian
-13 base with a few robustness fixes.
-
-| Area | 2026-11-10 build | 2026-11-28 build |
-|---|---|---|
-| Base | Debian 13.7, `apt-get upgrade` | Debian 13.8, `apt-get full-upgrade`, build fails if any package is left upgradable |
-| openssl | 3.5.7-1~deb13u3 (open HIGH advisories) | 3.5.9-1~deb13u1 |
-| libc6 | 2.41-12+deb13u4 | 2.41-12+deb13u5 |
-| krb5 | 1.21.3-5+deb13u1 (HIGH fixes missing) | 1.21.3-5+deb13u2 |
-| zstd | 1.5.7+dfsg-1 (HIGH fix missing) | 1.5.7+dfsg-1+deb13u1 |
-| nghttp2 | 1.64.0-1.1+deb13u1 | 1.64.0-1.1+deb13u2 |
-| Trivy findings with a published Debian fix | 126 (57 HIGH/CRITICAL, 69 MEDIUM) | 0 |
-| Trivy findings, all severities | 504 | 372 |
-| SteamCMD self-update at build | best effort (`\|\| echo warning`) | 3 attempts, the build fails if SteamCMD is broken |
-| Interrupted game install | died with `game content is incomplete` | repaired automatically with `app_update validate` |
-| Free space before a first download | not checked | fail-fast with the required and available MB |
-| Health probe | any socket on the game port | socket must belong to `srcds_linux` (inode match) |
-| `mapcycle.txt` load | `('cfg/cfg/mapcycle.txt' was not found.)` on every start | warning gone |
-| Image identity | OCI labels | + `/etc/hl2dm-release`, base digest in the labels |
-| `USER` | `steam` | `1000:1000` (numeric, orchestrator friendly) |
-| Compose | — | `init: true`, `cap_drop: ALL`, log rotation, health `start_interval` |
-
-The remaining Trivy findings are packages with **no Debian fix yet** (openssl
-QUIC and similar advisories marked `fix_deferred`, plus unpatched util-linux,
-ncurses, sqlite and curl reports) and are inherited from the current trixie
-archive, not from this image.
-
-The `server.cfg`, `mapcycle.txt` and `motd.txt` checksums are unchanged. The
-launch command, volume contract, port layout, `SRCDS_*` variables and the
-graceful-stop behaviour are unchanged.
+- **Metamod:Source 1.12 build 1231** (`1.12.0-dev+1231` in the console), **SourceMod 1.12.0.7264** and **SoD Stats 1.0.11**
+  for HL2DM. The archives and the ranking plugin are checked against SHA-256
+  digests in [`addons-src/prepare.sh`](addons-src/prepare.sh).
+- Add-ons ship in `/opt/hl2dm-addons` and are deployed into the game volume on
+  first start and when the bundled version changes. Existing SourceMod settings,
+  SQLite data and logs are preserved; missing defaults are installed. The image
+  ships the 32-bit HL2DM modules and shared SourceMod libraries.
+- RCON (TCP 27015) is published on `127.0.0.1` in the launch examples and Compose.
+  Game UDP ports remain public. Use an SSH tunnel for off-host RCON.
+- A volume lock prevents concurrent v1.1 instances from updating the same game
+  directory. The build pulls Debian and reruns the APT update even if the base
+  digest matches the last build.
 
 ## Highlights
 
@@ -87,20 +67,23 @@ docker volume create hl2dm_data
 docker run -d \
   --name hl2dm-server \
   --restart unless-stopped \
+  --env-file /path/to/hl2dm-rcon.env \
   -p 27015:27015/udp \
-  -p 27015:27015/tcp \
+  -p 127.0.0.1:27015:27015/tcp \
   -p 27005:27005/udp \
   -v hl2dm_data:/home/steam/hl2dm_server \
-  svk2907/hl2dm-server-2026-v1.0:latest
+  svk2907/hl2dm-server-2026-v1.1:latest
 ```
 
 Or with Compose:
 
 ```bash
-docker compose up -d
+HL2DM_ENV_FILE=/path/to/hl2dm-rcon.env docker compose up -d
 ```
 
 Connect your HL2DM client to the server IP on port **27015**.
+Set `SRCDS_RCON_PASSWORD` in the private env file to enable RCON. If RCON is
+not needed, omit the env-file and TCP port options.
 
 > **The volume is not optional.** Without a mount at
 > `/home/steam/hl2dm_server` the ~895 MB of game content lands in the
@@ -145,11 +128,22 @@ instead of failing halfway through the transfer.
 
 | Port | Protocol | Purpose |
 |---|---|---|
-| 27015 | UDP/TCP | Game traffic |
+| 27015 | UDP | Game traffic |
+| 27015 | TCP | RCON (host loopback only) |
 | 27005 | UDP | Client (voice) |
 
-Only `27015/udp` is required; `27015/tcp` and `27005/udp` are optional but
-recommended.
+Only `27015/udp` is required for clients.
+
+## In-game rankings
+
+Enter `rank`, `top10` or `session` in game chat. The SoD Stats build is the
+[2023-07-07 GameBanana mirror](https://gamebanana.com/dl/1014583); the BartK
+forum attachment snapshot returns HTTP 404. The mirror's archive matches the
+documented MD5, and the build checks SHA-256 of the archive and the `.smx`.
+
+Use `meta version`, `sm version`, `sm exts list` and `sm plugins list` in
+RCON to verify the installation. SoD Stats uses
+`hl2mp/addons/sourcemod/data/sqlite/sourcemod-local.sq3` in the game volume.
 
 ## Default settings
 
@@ -236,9 +230,10 @@ sudo chown -R 1000:1000 /srv/hl2dm
 docker run -d \
   --name hl2dm-server \
   --restart unless-stopped \
-  -p 27015:27015/udp -p 27015:27015/tcp -p 27005:27005/udp \
+  --env-file /path/to/hl2dm-rcon.env \
+  -p 27015:27015/udp -p 127.0.0.1:27015:27015/tcp -p 27005:27005/udp \
   -v /srv/hl2dm:/home/steam/hl2dm_server \
-  svk2907/hl2dm-server-2026-v1.0:latest
+  svk2907/hl2dm-server-2026-v1.1:latest
 ```
 
 The entrypoint checks this up front and prints the exact `chown` UID/GID if the
@@ -249,8 +244,8 @@ directory is not writable.
 - Runs as the non-root user `steam`, numeric `1000:1000`.
 - The default configs are root-owned and read-only (`0444`) in
   `/opt/hl2dm-defaults`; the game process cannot modify its own defaults.
-- The runtime image does not contain `curl` (builder stage only), a compiler
-  toolchain or package lists.
+- `curl` and `unzip` are used in the builder stage. The runtime has no APT
+  package lists and includes SourceMod's plugin compiler for administrators.
 - `docker-compose.yml` sets `no-new-privileges:true`, drops all capabilities
   (`cap_drop: ALL`; binding 27015 as a non-root user needs none), enables `init`
   for orphan reaping and caps the json-file log at 3 × 10 MB.
@@ -292,18 +287,17 @@ container does not contact Steam for content.
 git clone https://github.com/svklab/hl2dm-server.git
 cd hl2dm-server
 
-make lint     # hadolint + shellcheck
-make build    # docker build --pull, packages upgraded and verified
-make test     # image smoke test (no network, no volume)
+make build    # fresh Debian image and package indexes, add-on checksums verified
+make lint ENV_FILE=/dev/null  # hadolint + shellcheck
+make test ENV_FILE=/dev/null  # image smoke test; no game content or RCON credentials needed
 ```
 
-The build is deliberately unpinned: `--pull` takes the current
-`debian:trixie-slim`, `apt-get full-upgrade` installs every current package, and
-the build aborts if anything is left upgradable. For a reproducible build, pass
-a digest:
+`make build` pulls the current `debian:trixie`, records its digest and builds
+against that exact base. APT runs without a cached build layer. The build aborts
+if any installed package is still upgradable. To select a specific base snapshot:
 
 ```bash
-docker build --build-arg BASE_IMAGE=debian:trixie-slim@sha256:... .
+make build-image BASE_DIGEST=sha256:...
 ```
 
 `make release` pushes the image with full provenance and an SBOM attached
@@ -317,11 +311,9 @@ zlib and libcurl.
 
 | | |
 |---|---|
-| Image | `svk2907/hl2dm-server-2026-v1.0:latest` |
-| Build date | 2026-11-28 |
-| Base | `debian:trixie-slim` (Debian 13.8), `@sha256:8aa5a7bf5a19…` |
+| Image | `svk2907/hl2dm-server-2026-v1.1:latest` |
+| Base | `debian:trixie` (Debian 13) |
 | Base packages | fully upgraded at build, build fails if anything is left upgradable |
-| Image size | ~547 MB on disk / ~165 MB compressed |
 | Architecture | `linux/amd64` |
 | Build | two-stage: SteamCMD builder + runtime |
 | SteamCMD | preloaded and self-updated at build (verified) |
@@ -330,6 +322,7 @@ zlib and libcurl.
 | Runs as | `1000:1000` (`steam`, non-root) |
 | Data directory | `/home/steam/hl2dm_server` |
 | Defaults | `/opt/hl2dm-defaults` (read-only) |
+| Add-on staging | `/opt/hl2dm-addons` (read-only to the server user) |
 | Entrypoint | `/home/steam/run.sh` |
 | Stop signal | `SIGINT` → console `quit` → exit 0 |
 | Health check | `srcds_linux` + its bound UDP socket, IPv4/IPv6, 30 s interval, 10 s start interval, 1800 s start period |
@@ -338,7 +331,12 @@ zlib and libcurl.
 
 ## Release history
 
-### 2026-11-28 — `2026-v1.0` refresh (this build)
+### 2026-12-04 — `2026-v1.1`
+
+- In-game rankings, versioned add-on deployment, `debian:trixie` package refresh,
+  corrected base digest recording, and loopback-only RCON examples.
+
+### 2026-11-28 — `2026-v1.0` refresh
 
 - Rebuilt on Debian 13.8 with `apt-get full-upgrade` and a hard
   "nothing upgradable" gate.
@@ -366,38 +364,35 @@ zlib and libcurl.
 
 ## Upgrading
 
-The image name and tag did not change, so an existing deployment only needs a
-pull and a recreate. The game content volume is compatible (same Steam App ID,
-same `/home/steam/hl2dm_server` path).
+Pull v1.1 and recreate the container with the existing `hl2dm_data` volume and
+the same RCON env file. Back up any existing `hl2mp/addons` before the upgrade.
 
 ```bash
+docker pull svk2907/hl2dm-server-2026-v1.1:latest
 docker stop hl2dm-server
 docker rm hl2dm-server
-docker pull svk2907/hl2dm-server-2026-v1.0:latest
 
 docker run -d \
   --name hl2dm-server \
   --restart unless-stopped \
-  -p 27015:27015/udp -p 27015:27015/tcp -p 27005:27005/udp \
+  --env-file /path/to/hl2dm-rcon.env \
+  -p 27015:27015/udp -p 127.0.0.1:27015:27015/tcp -p 27005:27005/udp \
   -v hl2dm_data:/home/steam/hl2dm_server \
-  svk2907/hl2dm-server-2026-v1.0:latest
+  svk2907/hl2dm-server-2026-v1.1:latest
 ```
 
 The entrypoint redeploys `server.cfg`, `mapcycle.txt` and `motd.txt` from the
 image on every start (same content as before), so no manual config migration is
-needed. Only the `latest` tag is published; to return to the previous build,
-check out commit `7a320a0` and run `make build` (the sources are in this
-repository).
+needed. To roll back, stop v1.1 and move its `hl2mp/addons` directory aside
+on the volume (or restore the pre-upgrade addon backup) before recreating with
+`svk2907/hl2dm-server-2026-v1.0:latest`. The `.vdf` would otherwise still load
+Metamod from the shared volume. Keep the moved directory for its SQLite data.
 
 ## Notes
 
 - Requires an `amd64` (x86-64) host — the 32-bit Source engine binary is not
   available for arm64.
-- Allow ~1.5 GB free disk for the image plus the game content volume. The image
-  is large mainly because the ~200 MB SteamCMD self-update is preloaded; the
-  game content is on the volume.
-- The image contains no plugin framework. MetaMod / SourceMod can be unpacked
-  into `/home/steam/hl2dm_server/hl2mp/addons` on the volume.
+- Allow at least 2.5 GB for the image, game volume and SteamCMD staging.
 - `cfg/mapcycle.txt` is regenerated from the image default on every start; to
   add a map copy the `.bsp` into `hl2mp/maps/` and list it in `SRCDS_MAPCYCLE`.
 - `motd.txt` contains third-party widgets (a Bitcoin chart and a visitor

@@ -2,7 +2,7 @@
 #
 # HL2DM (Half-Life 2: Deathmatch) dedicated server - Debian 13 trixie
 #
-# Image:  svk2907/hl2dm-server-2026-v1.0:latest
+# Image:  svk2907/hl2dm-server-2026-v1.1:latest
 # Source: https://github.com/svklab/hl2dm-server
 #
 # Layout, launch principles and the SRCDS_* interface are UNCHANGED from the
@@ -40,12 +40,13 @@
 # The base image is deliberately not pinned so a rebuild picks up Debian
 # security updates; the build then upgrades every installed package. For a
 # reproducible build, pass a digest:
-#     docker build --build-arg BASE_IMAGE=debian:trixie-slim@sha256:... .
+#     docker build --build-arg BASE_REF=debian:trixie@sha256:... .
 #
 # Game content is NOT baked in. SteamCMD fetches app 232370 on first start
 # into $HL2DM_INSTALL_DIR, which is expected to be a volume.
 
-ARG BASE_IMAGE=debian:trixie-slim
+ARG BASE_IMAGE=debian:trixie
+ARG BASE_REF=${BASE_IMAGE}
 
 # =============================================================================
 # Stage 1 - SteamCMD
@@ -61,7 +62,7 @@ ARG BASE_IMAGE=debian:trixie-slim
 # re-download and re-extract the packages the self-update needs, which is
 # exactly the delay this stage exists to avoid.
 # =============================================================================
-FROM ${BASE_IMAGE} AS steamcmd
+FROM ${BASE_REF} AS steamcmd
 
 ARG DEBIAN_FRONTEND=noninteractive
 ENV HOME=/home/steam \
@@ -81,6 +82,7 @@ RUN set -eux; \
     apt-get -y --no-install-recommends install \
         ca-certificates \
         curl \
+        unzip \
         locales \
         libc6:i386 \
         libstdc++6:i386 \
@@ -123,19 +125,23 @@ RUN set -eux; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
+# Download and check the locked add-on archives outside the runtime image.
+COPY addons-src/ /build-addons/
+RUN sh /build-addons/prepare.sh /opt/hl2dm-addons
+
 # =============================================================================
 # Stage 2 - runtime image
 # =============================================================================
-FROM ${BASE_IMAGE}
+FROM ${BASE_REF}
 
 ARG BASE_IMAGE
 ARG BASE_DIGEST=unknown
-ARG VERSION=2026-v1.0
+ARG VERSION=2026-v1.1
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 
-LABEL org.opencontainers.image.title="HL2DM dedicated server 2026-v1.0" \
-      org.opencontainers.image.description="Half-Life 2 Deathmatch dedicated server (SRCDS) on Debian 13 trixie-slim; SteamCMD preloaded, game content fetched at runtime" \
+LABEL org.opencontainers.image.title="HL2DM dedicated server ${VERSION}" \
+      org.opencontainers.image.description="Half-Life 2 Deathmatch dedicated server on Debian 13 trixie with SteamCMD, Metamod:Source, SourceMod and SoD Stats" \
       org.opencontainers.image.base.name="${BASE_IMAGE}" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}" \
       org.opencontainers.image.version="${VERSION}" \
@@ -143,7 +149,7 @@ LABEL org.opencontainers.image.title="HL2DM dedicated server 2026-v1.0" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.licenses="Valve EULA" \
       org.opencontainers.image.source="https://github.com/svklab/hl2dm-server" \
-      org.opencontainers.image.url="https://hub.docker.com/r/svk2907/hl2dm-server-2026-v1.0" \
+      org.opencontainers.image.url="https://hub.docker.com/r/svk2907/hl2dm-server-2026-v1.1" \
       org.opencontainers.image.documentation="https://github.com/svklab/hl2dm-server" \
       org.opencontainers.image.authors="svklab" \
       org.opencontainers.image.vendor="svklab"
@@ -206,8 +212,10 @@ RUN set -eux; \
     locale-gen en_US.UTF-8; \
     update-locale LANG=en_US.UTF-8; \
     apt-get -y --purge autoremove; \
+    apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; \
     apt-get -s -o Debug::NoLocking=1 full-upgrade > /tmp/apt-upgrade.txt; \
     grep -qx '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.' /tmp/apt-upgrade.txt; \
+    tail -n 1 /tmp/apt-upgrade.txt; \
     rm -f /tmp/apt-upgrade.txt; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
@@ -237,6 +245,9 @@ RUN set -eux; \
     find "${HL2DM_DEFAULT_DIR}" -type d -exec chmod 0755 {} +; \
     find "${HL2DM_DEFAULT_DIR}" -type f -exec chmod 0444 {} +
 
+# Root-owned staging, deployed by run.sh after SteamCMD updates the game volume.
+COPY --from=steamcmd /opt/hl2dm-addons/ /opt/hl2dm-addons/
+
 # ----------------------------------------------- entrypoint + health probe (ro)
 COPY run.sh healthcheck.sh ${STEAM_HOME}/
 RUN set -eux; \
@@ -261,7 +272,7 @@ RUN set -eux; \
 # <image> /etc/hl2dm-release` answers "which build is this and is it current?".
 RUN set -eux; \
     { \
-        echo "IMAGE=svk2907/hl2dm-server-2026-v1.0"; \
+        echo "IMAGE=svk2907/hl2dm-server-2026-v1.1"; \
         echo "VERSION=${VERSION}"; \
         echo "REVISION=${REVISION}"; \
         echo "CREATED=${CREATED}"; \
@@ -269,6 +280,7 @@ RUN set -eux; \
         echo "BASE_DIGEST=${BASE_DIGEST}"; \
         echo "PACKAGES=fully-upgraded-at-build"; \
         echo "STEAMCMD=preloaded-self-updated"; \
+        printf 'ADDONS=%s\n' "$(cat /opt/hl2dm-addons/VERSION)"; \
     } > /etc/hl2dm-release; \
     chmod 0444 /etc/hl2dm-release
 

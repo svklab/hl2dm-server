@@ -1,6 +1,6 @@
 #!/bin/sh
 # =============================================================================
-#  HL2DM dedicated server - startup script (2026-v1.0, refresh 2026-11-28)
+#  HL2DM dedicated server - startup script (2026-v1.1)
 #
 #  Game content is NOT baked into the image. On first start SteamCMD fetches
 #  app 232370 into $HL2DM_INSTALL_DIR, which is expected to be a mounted
@@ -142,6 +142,10 @@ if [ ! -d "$HL2DM_INSTALL_DIR" ]; then
 fi
 [ -w "$HL2DM_INSTALL_DIR" ] \
     || die "${HL2DM_INSTALL_DIR} is not writable by uid $(id -u). If you bind-mount a host directory, chown it to ${STEAM_UID:-1000}:${STEAM_GID:-1000}."
+
+# Prevent two instances from updating or serving the same game volume.
+exec 9>"$HL2DM_INSTALL_DIR/.hl2dm.lock"
+flock -n 9 || die "another HL2DM instance is using ${HL2DM_INSTALL_DIR}"
 
 if [ "${SRCDS_APP_UPDATE:-1}" = "1" ]; then
     [ -d "$STEAMCMD_DIR" ] || die "SteamCMD directory ${STEAMCMD_DIR} is missing"
@@ -424,6 +428,40 @@ mkdir -p "$GAME_DIR/cfg" "$GAME_DIR/logs"
 log "content ready: $(du -sm "$HL2DM_INSTALL_DIR" 2>/dev/null | cut -f1) MB at $HL2DM_INSTALL_DIR"
 if [ -r "$GAME_DIR/steam.inf" ]; then
     log "game build   : $(sed -n 's/^PatchVersion=//p' "$GAME_DIR/steam.inf" | head -n 1)"
+fi
+
+# -------------------------------------------- 1b. deploy the bundled add-ons
+ADDONS_SRC="${HL2DM_ADDONS_DIR:-/opt/hl2dm-addons}"
+ADDONS_DST="$GAME_DIR/addons"
+addons_version=$(cat "$ADDONS_SRC/VERSION") || die "cannot read add-on version in $ADDONS_SRC"
+[ -n "$addons_version" ] || die "add-on version is empty"
+deployed_version=$(cat "$ADDONS_DST/.deployed-version" 2>/dev/null || true)
+if [ "$addons_version" != "$deployed_version" ]; then
+    log "deploying addons $addons_version into $ADDONS_DST"
+    mkdir -p "$ADDONS_DST/sourcemod/data/sqlite" "$ADDONS_DST/sourcemod/configs" \
+        "$ADDONS_DST/sourcemod/cfg" "$ADDONS_DST/sourcemod/logs" "$GAME_DIR/cfg/sourcemod"
+
+    # Seed missing defaults, but never overwrite operator settings or stats.
+    cp -R --update=none "$ADDONS_SRC/addons/sourcemod/configs/." "$ADDONS_DST/sourcemod/configs/"
+    cp -R --update=none "$ADDONS_SRC/cfg/." "$GAME_DIR/cfg/sourcemod/"
+
+    # An archive file lets us check both tar operations; a POSIX pipeline
+    # would hide a failed producer. Mark the version only after a full copy.
+    addons_archive=$(mktemp)
+    if ! tar -C "$ADDONS_SRC/addons" --exclude='./sourcemod/data' \
+        --exclude='./sourcemod/configs' --exclude='./sourcemod/cfg' \
+        --exclude='./sourcemod/logs' -cf "$addons_archive" . ||
+        ! tar -C "$ADDONS_DST" --no-same-owner --no-overwrite-dir -xf "$addons_archive"; then
+        rm -f "$addons_archive"
+        die "add-on deployment failed"
+    fi
+    rm -f "$addons_archive"
+    version_tmp=$(mktemp "$ADDONS_DST/.deployed-version.XXXXXX")
+    printf '%s\n' "$addons_version" > "$version_tmp"
+    mv -f "$version_tmp" "$ADDONS_DST/.deployed-version"
+    log "addons deployed; player stats preserved in $ADDONS_DST/sourcemod/data"
+else
+    log "addons $addons_version already deployed"
 fi
 
 # ------------------------------------------- 2. build the effective cfg files
