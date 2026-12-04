@@ -16,6 +16,9 @@ from v1.0. The bundled `server.cfg`, `mapcycle.txt` and `motd.txt` are byte-iden
   first start and when the bundled version changes. Existing SourceMod settings,
   SQLite data and logs are preserved; missing defaults are installed. The image
   ships the 32-bit HL2DM modules and shared SourceMod libraries.
+- **SoD Stats chat companion** (`sodstats_chat.smx`): HL2DM does not render the
+  SourceMod panels used by SoD Stats for `top10` / `session` / `statsme`; the
+  companion plugin prints the same numbers to chat. `sodstats.smx` is unchanged.
 - RCON (TCP 27015) is published on `127.0.0.1` in the launch examples and Compose.
   Game UDP ports remain public. Use an SSH tunnel for off-host RCON.
 - A volume lock prevents concurrent v1.1 instances from updating the same game
@@ -136,7 +139,10 @@ Only `27015/udp` is required for clients.
 
 ## In-game rankings
 
-Enter `rank`, `top10` or `session` in game chat. The SoD Stats build is the
+Enter `rank`, `top10`, `statsme` or `session` in game chat. `rank` is printed by
+SoD Stats itself; `top10` / `statsme` / `session` are printed by the bundled
+`sodstats_chat` companion plugin, because HL2DM does not render SourceMod panels.
+The SoD Stats build is the
 [2023-07-07 GameBanana mirror](https://gamebanana.com/dl/1014583); the BartK
 forum attachment snapshot returns HTTP 404. The mirror's archive matches the
 documented MD5, and the build checks SHA-256 of the archive and the `.smx`.

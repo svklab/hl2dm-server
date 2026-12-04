@@ -39,6 +39,14 @@ find "$tmp/addons/metamod/bin" "$tmp/addons/sourcemod/bin" "$tmp/addons/sourcemo
     -type f -name '*.2.*.so' ! -name '*.2.hl2dm.so' -delete
 mv "$tmp/addons" "$dest/addons"
 mv "$tmp/cfg/sourcemod" "$dest/cfg"
+
+# Companion plugin: SoD Stats panels are not rendered by HL2DM, so the same
+# numbers are printed to chat. Source is shipped for reproducibility.
+install -m 0644 /build-addons/addons/sourcemod/plugins/sodstats_chat.smx \
+    "$dest/addons/sourcemod/plugins/sodstats_chat.smx"
+install -m 0644 /build-addons/addons/sourcemod/scripting/sodstats_chat.sp \
+    "$dest/addons/sourcemod/scripting/sodstats_chat.sp"
+
 cp /build-addons/VERSION "$dest/VERSION"
 chown -R root:root "$dest"
 find "$dest" -type d -exec chmod 0755 {} +

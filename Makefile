@@ -66,6 +66,8 @@ test:
 			cd /opt/hl2dm-addons; \
 			test ! -w .; test -r addons/metamod.vdf; \
 			test -r addons/sourcemod/bin/sourcemod.2.hl2dm.so; \
+			test -r addons/sourcemod/plugins/sodstats_chat.smx; \
+			test -r addons/sourcemod/scripting/sodstats_chat.sp; \
 			test ! -e addons/sourcemod/plugins/xfix.smx; \
 			printf "%s  %s\n" 6c0622cb46973af4d28885a29ac1264adfe289fe05e22287bb1d10a23f0b8a10 addons/sourcemod/plugins/sodstats.smx | sha256sum -c -'; \
 	fi
