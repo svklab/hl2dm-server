@@ -65,7 +65,10 @@ content is re-downloaded on every container recreation.
 
 ## Player commands
 
-Type in game chat. A `!` or `/` prefix keeps the command out of public chat.
+Type in game chat. `top10` / `top`, `statsme` and `session` are caught before
+they reach public chat and answered privately, so the `!` or `/` prefix is
+optional. `rank` is printed by SoD Stats itself; who sees it is set by
+`sm_stats_displaymode` (0 = everyone, 1 = requester only, 2 = chat).
 
 | Command | What it shows |
 |---|---|
@@ -74,7 +77,7 @@ Type in game chat. A `!` or `/` prefix keeps the command out of public chat.
 | `statsme` | all-time stats: points, kills/deaths, K/D, headshots, accuracy, time played |
 | `session` | stats since you joined: kills/deaths, K/D, time in game |
 
-Examples: `!top10`, `/top10`, `top`, `!statsme`, `/session`. Stats are stored in
+Examples: `top10`, `!top10`, `/top10`, `statsme`, `!statsme`, `/session`. Stats are stored in
 `hl2mp/addons/sourcemod/data/sqlite/sourcemod-local.sq3` on the volume and
 survive updates.
 

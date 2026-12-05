@@ -1,7 +1,8 @@
 IMAGE   ?= svk2907/hl2dm-server-2026-v1.1
 TAG     ?= latest
 VERSION ?= 2026-v1.1
-REVISION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+# --dirty: an uncommitted tree must not be labelled with a clean commit.
+REVISION ?= $(shell git describe --always --dirty --abbrev=7 2>/dev/null || echo unknown)
 CREATED  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BASE_IMAGE ?= debian:trixie
 ENV_FILE ?= /home/svk/ai-dir/hl2dm-rcon.env
@@ -77,6 +78,12 @@ test:
 	@echo "--- missing content with SRCDS_APP_UPDATE=0 is reported clearly"
 	@docker run --rm --env-file "$(ENV_FILE)" -e SRCDS_APP_UPDATE=0 "$(IMAGE):$(TAG)" 2>&1 | grep -q "SRCDS_APP_UPDATE=0 but .*srcds_run is missing" \
 		&& echo "offline-start test OK"
+	@echo "--- release record is consistent with the image itself"
+	@created=$$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.created"}}' "$(IMAGE):$(TAG)"); \
+		docker run --rm --entrypoint /bin/sh "$(IMAGE):$(TAG)" -ec "\
+			grep -qx 'CREATED=$$created' /etc/hl2dm-release; \
+			grep -qx 'REVISION=$(REVISION)' /etc/hl2dm-release" \
+		&& echo "release record test OK"
 	@echo "--- health probe is unhealthy without a server"
 	@status=0; docker run --rm --env-file "$(ENV_FILE)" --entrypoint /home/steam/healthcheck.sh "$(IMAGE):$(TAG)" >/dev/null 2>&1 || status=$$?; \
 		test "$$status" -eq 1 \
