@@ -20,13 +20,13 @@
 #    1/2  SteamCMD self-update check. The full self-update was baked into the
 #         image at build time, so on a fresh container this is a quick version
 #         check that downloads at most a delta.
-#    2/2  The game content is fetched/checked: ~895 MB on a first install, a
-#         manifest check of a few seconds afterwards.
+#    2/2  The game content is fetched/checked: ~810 MB download (~1 GB on disk)
+#         on a first install, a manifest check of a few seconds afterwards.
 #  Both are limited by Steam's CDN rather than by this image; observed speeds
 #  range from ~0.2 MB/s to several MB/s depending on the network and time.
 #
 #  Useful environment variables:
-#    SRCDS_VALIDATE=1    re-hash all game content on start (~50 s on 895 MB).
+#    SRCDS_VALIDATE=1    re-hash all game content on start (~50 s on ~1 GB).
 #                        Default 0: only the SteamCMD manifest is checked (~5 s),
 #                        which still picks up updates but skips the full verify.
 #    SRCDS_APP_UPDATE=0  skip SteamCMD entirely and use the content already on
@@ -41,6 +41,17 @@
 #    - SteamCMD retries back off (5 s, 15 s, 30 s) instead of a fixed 5 s;
 #    - mapcycle is passed without the cfg/ prefix, which removes the harmless
 #      "('cfg/cfg/mapcycle.txt' was not found.)" line from the console.
+#
+#  Hardening in the 2026-12-17 refresh:
+#    - SRCDS_MAP, every SRCDS_MAPCYCLE entry and SRCDS_IP are restricted to
+#      map-name / address characters before SteamCMD is touched; those values
+#      are passed through `script -c`, where shell metacharacters would run;
+#    - quoted values (hostname, passwords) reject carriage returns as well as
+#      newlines;
+#    - the minimum accepted HL2DM build comes from HL2DM_MIN_VERSION (11345306,
+#      set by the image) instead of being hard-coded here;
+#    - SRCDS_HOSTNAME and SRCDS_REGION only rewrite server.cfg when set, so
+#      /opt/hl2dm-defaults stays the single source of truth for the defaults.
 # =============================================================================
 set -eu
 
@@ -49,6 +60,7 @@ STEAMCMD_DIR="${STEAMCMD_DIR:-/home/steam/steamcmd}"
 HL2DM_INSTALL_DIR="${HL2DM_INSTALL_DIR:-/home/steam/hl2dm_server}"
 HL2DM_DEFAULT_DIR="${HL2DM_DEFAULT_DIR:-/opt/hl2dm-defaults}"
 SRCDS_APP_ID="${SRCDS_APP_ID:-232370}"
+HL2DM_MIN_VERSION="${HL2DM_MIN_VERSION:-11345306}"
 
 export HOME="${STEAM_HOME}"
 export LD_LIBRARY_PATH="${HL2DM_INSTALL_DIR}/bin:/usr/lib/i386-linux-gnu:${LD_LIBRARY_PATH:-}"
@@ -83,14 +95,40 @@ check_uint() {
         || die "${_name} must be between ${_min} and ${_max}, got '${_value}'"
 }
 
-# A newline in a quoted cvar value would end the quoted string and could inject
-# another convar into server.cfg. Passwords, hostnames and other quoted values
-# are therefore rejected if they span more than one line.
+# A newline or carriage return in a quoted cvar value would end the quoted
+# string and could inject another convar into server.cfg. Passwords, hostnames
+# and other quoted values are therefore rejected if they span more than one line.
 check_no_newline() {
-    _name="$1"; _value="$2"
+    _name="$1"; _value="$2"; _cr=$(printf '\r')
     case "$_value" in
         *"
 "*) die "${_name} must not contain a newline" ;;
+        *"$_cr"*) die "${_name} must not contain a carriage return" ;;
+    esac
+}
+
+# Map names are passed into the `script -c` command line and used as file names
+# under maps/. Restrict them to the characters Valve map names use so shell
+# metacharacters cannot inject commands.
+check_map_name() {
+    _name="$1"; _value="$2"
+    [ -n "$_value" ] || die "${_name} must not be empty"
+    [ "${#_value}" -le 64 ] || die "${_name} must be at most 64 characters, got '${_value}'"
+    case "$_value" in
+        -*) die "${_name} must not start with '-', got '${_value}'" ;;
+        *[!A-Za-z0-9_-]*) die "${_name} contains invalid characters: '${_value}' (allowed: A-Z, a-z, 0-9, '_', '-')" ;;
+    esac
+}
+
+# SRCDS_IP becomes `+ip <value>` in the same shell command line. Allow only
+# IPv4/IPv6 address or hostname characters and reject a leading '-'.
+check_ip() {
+    _name="$1"; _value="$2"
+    [ -n "$_value" ] || die "${_name} must not be empty"
+    [ "${#_value}" -le 64 ] || die "${_name} must be at most 64 characters, got '${_value}'"
+    case "$_value" in
+        -*) die "${_name} must not start with '-', got '${_value}'" ;;
+        *[!A-Za-z0-9.:-]*) die "${_name} is not an IP address or hostname: '${_value}'" ;;
     esac
 }
 
@@ -98,6 +136,7 @@ SRCDS_PORT="${SRCDS_PORT:-27015}"
 SRCDS_CLIENT_PORT="${SRCDS_CLIENT_PORT:-27005}"
 SRCDS_MAXPLAYERS="${SRCDS_MAXPLAYERS:-12}"
 SRCDS_TICKRATE="${SRCDS_TICKRATE:-66}"
+SRCDS_REGION_ENV="${SRCDS_REGION:-}"
 SRCDS_REGION="${SRCDS_REGION:-3}"
 SRCDS_MAP="${SRCDS_MAP:-dm_overwatch}"
 SRCDS_IP="${SRCDS_IP:-0.0.0.0}"
@@ -109,9 +148,10 @@ check_uint SRCDS_MAXPLAYERS "$SRCDS_MAXPLAYERS" 1 64
 check_uint SRCDS_TICKRATE "$SRCDS_TICKRATE" 10 1000
 check_uint SRCDS_REGION "$SRCDS_REGION" 0 255
 check_uint SRCDS_STOP_TIMEOUT "$SRCDS_STOP_TIMEOUT" 1 300
+check_uint HL2DM_MIN_VERSION "$HL2DM_MIN_VERSION" 1 999999999
 
-[ -n "$SRCDS_MAP" ] || die "SRCDS_MAP must not be empty"
-[ -n "$SRCDS_IP" ] || die "SRCDS_IP must not be empty"
+check_map_name SRCDS_MAP "$SRCDS_MAP"
+check_ip SRCDS_IP "$SRCDS_IP"
 
 case "${SRCDS_APP_UPDATE:-1}" in
     0|1) ;;
@@ -127,6 +167,18 @@ esac
 [ -z "${SRCDS_HOSTNAME:-}" ] || check_no_newline SRCDS_HOSTNAME "$SRCDS_HOSTNAME"
 [ -z "${SRCDS_PASSWORD:-}" ] || check_no_newline SRCDS_PASSWORD "$SRCDS_PASSWORD"
 [ -z "${SRCDS_RCON_PASSWORD:-}" ] || check_no_newline SRCDS_RCON_PASSWORD "$SRCDS_RCON_PASSWORD"
+
+# SRCDS_MAPCYCLE is a "|" separated list of map names; validate every entry
+# (including empty ones such as a trailing "|") before downloading anything.
+if [ -n "${SRCDS_MAPCYCLE:-}" ]; then
+    _mc_rest="${SRCDS_MAPCYCLE}|"
+    while [ -n "$_mc_rest" ]; do
+        _mc_map="${_mc_rest%%|*}"
+        _mc_rest="${_mc_rest#*|}"
+        check_map_name SRCDS_MAPCYCLE "$_mc_map"
+    done
+    unset _mc_rest _mc_map
+fi
 
 # ------------------------------------------------------------ filesystem checks
 # A bind-mounted host directory is owned by the host UID, not by the image's
@@ -174,6 +226,11 @@ install_is_complete() {
 
 # Escape a value for safe use as a sed replacement.
 esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+
+# Print the raw value of the first matching convar line in a deployed cfg.
+cfg_value() {
+    sed -n -E "s/^[[:space:]]*$2[[:space:]]+//p" "$1" | head -n 1
+}
 
 # Quote a cvar value for the Source config parser. This keeps a quote or a
 # backslash in a hostname/password from terminating the value early.
@@ -303,7 +360,7 @@ shutdown() {
 trap shutdown INT TERM
 
 # ------------------------------------------------------------ free space check
-# A first install needs ~895 MB of game content plus SteamCMD's staging area.
+# A first install needs ~1 GB of game content plus SteamCMD's staging area.
 # Fail before the transfer starts rather than halfway through it. An existing
 # install only needs room for the update delta.
 if [ "${SRCDS_APP_UPDATE:-1}" = "1" ]; then
@@ -324,8 +381,8 @@ fi
 # downloaded:
 #   phase 1 - SteamCMD self-update check (the heavy part is baked into the
 #             image; on a fresh container this is a quick version check);
-#   phase 2 - the game content: ~895 MB on a first install, a few seconds of
-#             manifest checking afterwards.
+#   phase 2 - the game content: ~810 MB download (~1 GB on disk) on a first
+#             install, a few seconds of manifest checking afterwards.
 #
 # force_install_dir MUST precede login, otherwise SteamCMD aborts with
 # "Please use force_install_dir before logon!" and downloads nothing.
@@ -381,7 +438,7 @@ if [ "${SRCDS_APP_UPDATE:-1}" = "1" ]; then
     if [ -x "$HL2DM_INSTALL_DIR/srcds_run" ]; then
         log "game content present ($(du -sm "$HL2DM_INSTALL_DIR" 2>/dev/null | cut -f1) MB)"
     else
-        log "no game content found - phase 2 downloads ~895 MB, be patient"
+        log "no game content found - phase 2 downloads ~810 MB, be patient"
     fi
 
     log "SteamCMD 1/2: self-update check (baked into image at build time)"
@@ -435,10 +492,10 @@ patch=$(game_version PatchVersion)
 server=$(game_version ServerVersion)
 is_uint "$server" && [ "$server" = "$patch" ] && [ "$(game_version ServerAppID)" = "$SRCDS_APP_ID" ] \
     || die "invalid or inconsistent hl2mp/steam.inf; validate the game installation"
-if [ "${SRCDS_APP_UPDATE:-1}" = 1 ] && [ "$server" -lt 11345306 ]; then
-    die "outdated HL2DM version $server (minimum 11345306); check SteamCMD and retry with SRCDS_VALIDATE=1"
+if [ "${SRCDS_APP_UPDATE:-1}" = 1 ] && [ "$server" -lt "$HL2DM_MIN_VERSION" ]; then
+    die "outdated HL2DM version $server (minimum ${HL2DM_MIN_VERSION}); check SteamCMD and retry with SRCDS_VALIDATE=1"
 fi
-log "game build   : $server"
+log "game build   : ${server} (minimum ${HL2DM_MIN_VERSION})"
 
 # -------------------------------------------- 1b. deploy the bundled add-ons
 ADDONS_SRC="${HL2DM_ADDONS_DIR:-/opt/hl2dm-addons}"
@@ -484,19 +541,22 @@ cp -f "$DEFAULT_DIR/motd.txt" "$GAME_DIR/motd.txt"
 cp -f "$DEFAULT_DIR/motd.txt" "$GAME_DIR/cfg/motd.txt"
 chmod u+w "$GAME_DIR/motd.txt" "$GAME_DIR/cfg/motd.txt" 2>/dev/null || true
 
-# The hostname default mirrors the value already baked into server.cfg, so a
-# container started with no SRCDS_* env vars deploys a byte-identical
-# server.cfg / mapcycle.txt to the ones shipped in the image.
-SRCDS_HOSTNAME_DEFAULT="HL2DM Server -- Happy gaming"
-
+# The hostname and region defaults live in the shipped server.cfg. Only values
+# explicitly supplied through the environment are patched in, so a container
+# started with no SRCDS_* env vars deploys a byte-identical server.cfg /
+# mapcycle.txt to the ones shipped in the image.
 log "generating cfg/server.cfg from image default + environment"
 cp -f "$DEFAULT_DIR/server.cfg" "$GAME_DIR/cfg/server.cfg"
 # The defaults are 0444; the deployed copies must be writable by steam because
 # set_convar and SRCDS_EXTRA_CVARS modify them in place.
 chmod u+w "$GAME_DIR/cfg/server.cfg" 2>/dev/null || true
 
-set_convar "$GAME_DIR/cfg/server.cfg" hostname "$(cvar_quote "${SRCDS_HOSTNAME:-$SRCDS_HOSTNAME_DEFAULT}")"
-set_convar "$GAME_DIR/cfg/server.cfg" sv_region "$SRCDS_REGION"
+if [ -n "${SRCDS_HOSTNAME:-}" ]; then
+    set_convar "$GAME_DIR/cfg/server.cfg" hostname "$(cvar_quote "$SRCDS_HOSTNAME")"
+fi
+if [ -n "$SRCDS_REGION_ENV" ]; then
+    set_convar "$GAME_DIR/cfg/server.cfg" sv_region "$SRCDS_REGION"
+fi
 
 # Passwords are absent from the default cfg, so they are appended when set.
 if [ -n "${SRCDS_PASSWORD:-}" ]; then
@@ -564,7 +624,10 @@ rm -f "$_mapcycle_check"
 # ------------------------------------------------------------- 3. run server
 cd "$HL2DM_INSTALL_DIR"
 
-log "hostname     : ${SRCDS_HOSTNAME:-$SRCDS_HOSTNAME_DEFAULT}"
+_hostname="$(cfg_value "$GAME_DIR/cfg/server.cfg" hostname)"
+_hostname=${_hostname#\"}
+_hostname=${_hostname%\"}
+log "hostname     : ${_hostname}"
 log "map / cycle  : ${SRCDS_MAP} (see cfg/mapcycle.txt)"
 log "tickrate     : ${SRCDS_TICKRATE}   max players: ${SRCDS_MAXPLAYERS}"
 log "ports        : ${SRCDS_PORT} (udp+tcp), client ${SRCDS_CLIENT_PORT}"

@@ -35,6 +35,16 @@
 #   - the health probe ties the bound UDP socket to srcds_linux through
 #     /proc/<pid>/fd instead of trusting any socket on that port.
 #
+# Hardening and maintenance in the 2026-12-17 refresh:
+#   - the minimum HL2DM build (11345306, 16 December 2026) is declared once as
+#     HL2DM_MIN_VERSION, exported to the entrypoint and recorded in
+#     /etc/hl2dm-release instead of being duplicated in run.sh;
+#   - SRCDS_MAP, every SRCDS_MAPCYCLE entry and SRCDS_IP are validated before
+#     SteamCMD is touched; those values end up inside a `script -c` command
+#     line, so shell metacharacters are rejected instead of executed;
+#   - SUID/SGID bits are stripped from the runtime image: nothing in it needs
+#     them, and callers are still expected to use no-new-privileges + cap_drop.
+#
 # server.cfg, mapcycle.txt and motd.txt are UNCHANGED.
 #
 # The base image is deliberately not pinned so a rebuild picks up Debian
@@ -137,11 +147,12 @@ FROM ${BASE_REF}
 ARG BASE_IMAGE
 ARG BASE_DIGEST=unknown
 ARG VERSION=2026-v2.0
+ARG HL2DM_MIN_VERSION=11345306
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 
 LABEL org.opencontainers.image.title="HL2DM dedicated server ${VERSION}" \
-      org.opencontainers.image.description="Half-Life 2 Deathmatch dedicated server on Debian 13 trixie with SteamCMD, Metamod:Source, SourceMod and SoD Stats" \
+      org.opencontainers.image.description="Half-Life 2 Deathmatch dedicated server on Debian 13 trixie with SteamCMD, Metamod:Source, SourceMod and SoD Stats (Steam HL2DM build ${HL2DM_MIN_VERSION}+)" \
       org.opencontainers.image.base.name="${BASE_IMAGE}" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}" \
       org.opencontainers.image.version="${VERSION}" \
@@ -172,7 +183,8 @@ ENV LANG=en_US.UTF-8 \
     STEAMCMD_DIR=/home/steam/steamcmd \
     HL2DM_INSTALL_DIR=/home/steam/hl2dm_server \
     HL2DM_DEFAULT_DIR=/opt/hl2dm-defaults \
-    SRCDS_APP_ID=232370
+    SRCDS_APP_ID=232370 \
+    HL2DM_MIN_VERSION=${HL2DM_MIN_VERSION}
 
 # Runtime libraries for the 32-bit Source engine:
 #   libc6:i386, libstdc++6:i386, libgcc-s1:i386, zlib1g:i386
@@ -220,7 +232,8 @@ RUN set -eux; \
     tail -n 1 /tmp/apt-upgrade.txt; \
     rm -f /tmp/apt-upgrade.txt; \
     apt-get clean; \
-    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*; \
+    find / -xdev -type f -perm /6000 -exec chmod ug-s {} +
 
 # ---------------------------------------------------------------- steam user
 RUN set -eux; \
@@ -282,6 +295,7 @@ RUN set -eux; \
         echo "BASE_DIGEST=${BASE_DIGEST}"; \
         echo "PACKAGES=fully-upgraded-at-build"; \
         echo "STEAMCMD=preloaded-self-updated"; \
+        echo "HL2DM_MIN_VERSION=${HL2DM_MIN_VERSION}"; \
         printf 'ADDONS=%s\n' "$(cat /opt/hl2dm-addons/VERSION)"; \
     } > /etc/hl2dm-release; \
     chmod 0444 /etc/hl2dm-release
@@ -298,7 +312,7 @@ EXPOSE 27015/udp 27015/tcp 27005/udp
 # console command 'quit' on a FIFO, which the engine does honour - see run.sh.
 STOPSIGNAL SIGINT
 
-# A first install downloads ~895 MB. 30 minutes covers ~0.5 MB/s; a slower CDN
+# A first install downloads ~810 MB (~1 GB on disk). 30 minutes covers ~0.5 MB/s; a slower CDN
 # can be accommodated with `docker run --health-start-period=...` or the
 # compose healthcheck override. The probe is only healthy once srcds_linux is
 # running AND the game UDP port is bound by that process. The start interval

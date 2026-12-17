@@ -5,6 +5,7 @@ services:
       pull: true
       args:
         VERSION: "2026-v2.0"
+        HL2DM_MIN_VERSION: "11345306"
         REVISION: "${REVISION:-unknown}"
         CREATED: "${CREATED:-1970-01-01T00:00:00Z}"
         BASE_DIGEST: "${BASE_DIGEST:-unknown}"
@@ -54,6 +55,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    pids_limit: 256
+    mem_limit: 2g
     # The game writes its own logs into the volume; docker logs would otherwise
     # grow without bound on the host.
     logging:

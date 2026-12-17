@@ -6,7 +6,9 @@ prints the ranking commands to chat because HL2DM cannot render SourceMod panels
 
 - Image: `svk2907/hl2dm-server-2026-v2.0:latest`
 - Base: `debian:trixie`, `linux/amd64`, runs as `1000:1000` (non-root)
-- Game content: ~895 MB, downloaded by SteamCMD into a volume on first start
+- Updated Steam HL2DM server: build 11345306 (16 December 2026)
+- Game content: ~1 GB on disk (~810 MB download), fetched by SteamCMD into a
+  volume on first start
 - Add-ons: Metamod:Source 1.12 (build 1231), SourceMod 1.12.0 (build 7264),
   SoD Stats 1.0.11, `sodstats_chat` 1.0.0 (checksums verified at build)
 
@@ -70,26 +72,24 @@ content is re-downloaded on every container recreation.
 
 ## Player commands
 
-Type in game chat. Commands can be prefixed with `!` or `/` so the line is not
-broadcast to all players (`!top10`, `/top10`, …).
+Type in game chat. `top10` / `top`, `statsme` and `session` are caught before
+they reach public chat and answered privately, so the `!` or `/` prefix is
+optional. `rank` is printed by SoD Stats itself; who sees it is set by
+`sm_stats_displaymode` (0 = everyone, 1 = requester only, 2 = chat).
 
 | Command | What it shows |
 |---|---|
-| `rank` | your current place in the overall ranking and your points |
-| `top10` / `top` | the 10 best players: points and K/D |
-| `statsme` | your all-time stats: points, kills/deaths, K/D, headshots, accuracy, time played |
-| `session` | your stats since you joined: kills/deaths, K/D, time in game |
+| `rank` | your place in the overall ranking and points |
+| `top10` / `top` | top 10 players: points and K/D |
+| `statsme` | all-time stats: points, kills/deaths, K/D, headshots, accuracy, time played |
+| `session` | stats since you joined: kills/deaths, K/D, time in game |
 
-Examples: `!top10`, `/top10`, `top`, `!statsme`, `/session`.
-
-Notes:
-
-- `rank` is printed by SoD Stats itself; `top10`/`top`, `statsme` and `session`
-  are printed by the bundled `sodstats_chat` plugin.
-- Stats are stored in `hl2mp/addons/sourcemod/data/sqlite/sourcemod-local.sq3`
-  inside the volume, so they survive container updates.
-- If the server has just started, `top10`/`statsme` may answer that the stats
-  database is not ready yet — try again in a few seconds.
+Examples: `top10`, `!top10`, `/top10`, `statsme`, `!statsme`, `/session`.
+Stats are stored in
+`hl2mp/addons/sourcemod/data/sqlite/sourcemod-local.sq3` inside the volume, so
+they survive container updates. If the server has just started,
+`top10`/`statsme` may answer that the stats database is not ready yet — try
+again in a few seconds.
 
 ## Configuration
 
@@ -115,6 +115,10 @@ every start, so nothing has to be mounted.
 | `SRCDS_APP_UPDATE` | `1` | `0` = skip Steam, start from existing content |
 | `SRCDS_STOP_TIMEOUT` | `8` | seconds to wait for a graceful `quit` |
 
+`SRCDS_MAP` and every entry of `SRCDS_MAPCYCLE` are limited to letters, digits,
+`_` and `-` (max 64 characters); `SRCDS_IP` accepts an IPv4/IPv6 address or
+hostname. Invalid values stop the container before SteamCMD runs.
+
 Defaults in game: deathmatch free-for-all (`mp_teamplay 0`), 12 players, frag
 limit 50, time limit 20 min, rotation
 `dm_lockdown`, `dm_overwatch`, `dm_powerhouse`, `dm_resistance`, `dm_runoff`,
@@ -125,8 +129,10 @@ put the `.bsp` into `hl2mp/maps/` or drop it from the cycle).
 
 SteamCMD updates app 232370 on container startup. Online startup requires
 matching PatchVersion and ServerVersion at least `11345306` (16 December 2026).
-Newer releases are accepted. Offline mode skips the minimum version check.
-Game files remain on the volume. Back it up before upgrading.
+Newer releases are accepted. The minimum build is declared once as
+`HL2DM_MIN_VERSION`, passed to the entrypoint and recorded in
+`/etc/hl2dm-release`. Offline mode skips the minimum version check. Game files
+remain on the volume. Back it up before upgrading.
 
 Docker health checks the process and UDP socket. To check Steam compatibility
 separately, run `sh check-version.sh hl2dm-server` on the host (Docker, curl,
@@ -139,7 +145,7 @@ check the version again. No automatic restart interrupts active players.
 | Phase | What happens | Size |
 |---|---|---|
 | `SteamCMD 1/2` | version check (SteamCMD is baked into the image) | seconds |
-| `SteamCMD 2/2` | game content download/update | ~895 MB first time |
+| `SteamCMD 2/2` | game content download/update | ~810 MB download, ~1 GB on disk first time |
 
 A warm start reaches `content ready` in under a minute. An interrupted download
 is detected and repaired with `app_update ... validate`. The entrypoint checks
@@ -153,10 +159,11 @@ docker logs -f hl2dm-server
 ```
 
 The container is healthy only when `srcds_linux` is running and owns the bound
-UDP socket on 27015. During the first install it is `unhealthy` on purpose
-(state `installing`); the start period is 1800 s with a 10 s probe interval.
-`docker stop` sends SIGINT, the entrypoint issues the console `quit`, and the
-server exits cleanly (no SIGKILL).
+UDP socket on 27015. While the entrypoint installs or validates content the
+probe exits 1 (`state installing`): Docker reports `starting` during the 1800 s
+start period with a 10 s probe interval, and `unhealthy` only if the install
+outlasts it. `docker stop` sends SIGINT, the entrypoint issues the console
+`quit`, and the server exits cleanly (no SIGKILL).
 
 Logs are capped at 3 × 10 MB with Compose. Game logs are written to the volume.
 
@@ -178,6 +185,9 @@ Useful RCON commands: `status`, `meta version`, `sm version`, `sm plugins list`,
   drop them all (`--cap-drop ALL`, `no-new-privileges`).
 - Config defaults are root-owned and read-only (`0444`) in `/opt/hl2dm-defaults`;
   the game process cannot rewrite its own configs.
+- SUID/SGID bits are cleared from the runtime image; the server needs none.
+- `SRCDS_MAP`, `SRCDS_MAPCYCLE` entries and `SRCDS_IP` are validated before
+  SteamCMD runs; shell metacharacters are rejected.
 - No secrets are baked into the image; the RCON password comes from the env file.
 - `read_only: true` is **not** supported: SteamCMD self-updates into
   `/home/steam/steamcmd` and the entrypoint writes its state/FIFO to
@@ -192,7 +202,7 @@ Useful RCON commands: `status`, `meta version`, `sm version`, `sm plugins list`,
 | `permission denied` on a bind mount | `chown -R 1000:1000 /srv/hl2dm` |
 | `... MB free, 1200 MB required` | free space on the volume |
 | `game content is incomplete ... repair` | informational: interrupted download is being fixed |
-| long `unhealthy` on first start | ~895 MB download; raise `--health-start-period` if the CDN is slow |
+| long `unhealthy` on first start | ~810 MB download; raise `--health-start-period` if the CDN is slow |
 | `udp port 27015 is bound, but not by srcds_linux` | engine hung or still starting; check logs, restart |
 | `map <name>.bsp not found` | map not on the volume; add the `.bsp` or remove it from the cycle |
 | `Couldn't exec banned_user.cfg` | volume is read-only; it must be writable by UID 1000 |
@@ -223,6 +233,7 @@ SHA-256 digests in `addons-src/prepare.sh`.
 | Base | `debian:trixie` (Debian 13), fully upgraded at build |
 | Architecture | `linux/amd64` |
 | Steam App ID | `232370` |
+| Steam HL2DM build | `11345306` (16 Dec 2026) minimum, checked online at startup |
 | User | `1000:1000` (`steam`) |
 | Data / volume | `/home/steam/hl2dm_server` |
 | Defaults | `/opt/hl2dm-defaults`, `/opt/hl2dm-addons` (read-only) |

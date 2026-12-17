@@ -1,6 +1,6 @@
 #!/bin/sh
 # =============================================================================
-#  HL2DM container health probe (2026-v1.0, refresh 2026-11-28)
+#  HL2DM container health probe (2026-v2.0)
 #
 #  Exit codes (as required by the Docker HEALTHCHECK contract):
 #    0  healthy / ready to serve
@@ -18,9 +18,10 @@
 #  an outbound socket whose *remote* port happens to be 27015 cannot make the
 #  probe pass.
 #
-#  While the entrypoint is still fetching or validating game content the
-#  container is reported unhealthy; the image's start-period is large enough to
-#  cover a normal first-run download so that does not flap.
+#  While the entrypoint is still fetching or validating game content the probe
+#  exits 1; the image's start-period is large enough to cover a normal first-run
+#  download, so Docker reports "starting" rather than "unhealthy" unless the
+#  install outlasts the start-period.
 #
 #  Depends only on /bin/sh, cat, awk, grep and readlink (coreutils) - no procps
 #  required.
