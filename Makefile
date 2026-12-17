@@ -1,11 +1,11 @@
-IMAGE   ?= svk2907/hl2dm-server-2026-v1.1
+IMAGE   ?= svk2907/hl2dm-server-2026-v2.0
 TAG     ?= latest
-VERSION ?= 2026-v1.1
+VERSION ?= 2026-v2.0
 # --dirty: an uncommitted tree must not be labelled with a clean commit.
 REVISION ?= $(shell git describe --always --dirty --abbrev=7 2>/dev/null || echo unknown)
 CREATED  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BASE_IMAGE ?= debian:trixie
-ENV_FILE ?= /home/svk/ai-dir/hl2dm-rcon.env
+ENV_FILE ?= /dev/null
 BASE_DIGEST := $(shell docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' $(BASE_IMAGE) 2>/dev/null | sed 's/^.*@//')
 BASE_REF = $(BASE_IMAGE)@$(BASE_DIGEST)
 
@@ -96,7 +96,7 @@ run:
 		"$(IMAGE):$(TAG)"
 
 # The version is already part of the repository name
-# (hl2dm-server-2026-v1.1), so only the latest tag is published.
+# (hl2dm-server-2026-v2.0), so only the latest tag is published.
 push:
 	docker push "$(IMAGE):$(TAG)"
 

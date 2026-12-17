@@ -1,9 +1,9 @@
-# Half-Life 2 Deathmatch Server (2026-v1.1)
+# Half-Life 2 Deathmatch Server (2026-v2.0)
 
 Dedicated **HL2DM** server (App ID `232370`) in Docker: Debian 13, preloaded
 SteamCMD, Metamod:Source, SourceMod and in-game rankings.
 
-- Image: `svk2907/hl2dm-server-2026-v1.1:latest`
+- Image: `svk2907/hl2dm-server-2026-v2.0:latest`
 - Base `debian:trixie`, `linux/amd64`, non-root `1000:1000`
 - Game content ~895 MB, downloaded into a volume on first start
 - Add-ons: Metamod:Source 1.12 (1231), SourceMod 1.12.0 (7264), SoD Stats 1.0.11,
@@ -21,7 +21,7 @@ docker run -d --name hl2dm-server --restart unless-stopped \
   -p 127.0.0.1:27015:27015/tcp \
   -p 27005:27005/udp \
   -v hl2dm_data:/home/steam/hl2dm_server \
-  svk2907/hl2dm-server-2026-v1.1:latest
+  svk2907/hl2dm-server-2026-v2.0:latest
 ```
 
 Compose:
@@ -29,7 +29,7 @@ Compose:
 ```yaml
 services:
   hl2dm:
-    image: svk2907/hl2dm-server-2026-v1.1:latest
+    image: svk2907/hl2dm-server-2026-v2.0:latest
     container_name: hl2dm-server
     restart: unless-stopped
     init: true
@@ -105,6 +105,16 @@ Game defaults: deathmatch free-for-all, 12 players, frag limit 50, time limit
 `dm_resistance`, `dm_runoff`, `dm_steamlab`, `dm_underpass`, `halls3`
 (`halls3` is a custom map and is not shipped by SteamCMD).
 
+## Game updates in v2.0
+
+Online startup checks app 232370 and requires matching game versions at
+least `11345306` (16 December 2026). Later patches are accepted. Offline
+mode skips the minimum. The game stays on the volume; back it up first.
+Docker health checks the process and socket. Run `sh check-version.sh` from
+the GitHub repository on the host with Docker, curl and Python 3 to check
+Steam compatibility (0 current, 1 outdated, 2 unknown). Restart the container
+with updates enabled to install a new patch, then repeat the check.
+
 ## Startup, health, shutdown
 
 - `SteamCMD 1/2` — version check (SteamCMD baked into the image), seconds.
@@ -139,7 +149,7 @@ Game defaults: deathmatch free-for-all, 12 players, frag limit 50, time limit
 ## Upgrade
 
 ```bash
-docker pull svk2907/hl2dm-server-2026-v1.1:latest
+docker pull svk2907/hl2dm-server-2026-v2.0:latest
 docker stop hl2dm-server && docker rm hl2dm-server
 # re-run the same docker run/compose command with the existing volume
 ```

@@ -1,6 +1,6 @@
 #!/bin/sh
 # =============================================================================
-#  HL2DM dedicated server - startup script (2026-v1.1)
+#  HL2DM dedicated server - startup script (2026-v2.0)
 #
 #  Game content is NOT baked into the image. On first start SteamCMD fetches
 #  app 232370 into $HL2DM_INSTALL_DIR, which is expected to be a mounted
@@ -426,9 +426,19 @@ GAME_DIR="$HL2DM_INSTALL_DIR/hl2mp"
 mkdir -p "$GAME_DIR/cfg" "$GAME_DIR/logs"
 
 log "content ready: $(du -sm "$HL2DM_INSTALL_DIR" 2>/dev/null | cut -f1) MB at $HL2DM_INSTALL_DIR"
-if [ -r "$GAME_DIR/steam.inf" ]; then
-    log "game build   : $(sed -n 's/^PatchVersion=//p' "$GAME_DIR/steam.inf" | head -n 1)"
+# SteamCMD can leave an old but complete installation on the volume.
+# steam.inf uses CRLF. Reject duplicate fields and partial updates.
+game_version() {
+    sed -n "s/^$1=//p" "$GAME_DIR/steam.inf" | tr -d '\r'
+}
+patch=$(game_version PatchVersion)
+server=$(game_version ServerVersion)
+is_uint "$server" && [ "$server" = "$patch" ] && [ "$(game_version ServerAppID)" = "$SRCDS_APP_ID" ] \
+    || die "invalid or inconsistent hl2mp/steam.inf; validate the game installation"
+if [ "${SRCDS_APP_UPDATE:-1}" = 1 ] && [ "$server" -lt 11345306 ]; then
+    die "outdated HL2DM version $server (minimum 11345306); check SteamCMD and retry with SRCDS_VALIDATE=1"
 fi
+log "game build   : $server"
 
 # -------------------------------------------- 1b. deploy the bundled add-ons
 ADDONS_SRC="${HL2DM_ADDONS_DIR:-/opt/hl2dm-addons}"

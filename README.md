@@ -4,7 +4,7 @@ Dedicated **HL2DM** server (Valve App ID `232370`) in Docker: Debian 13, preload
 SteamCMD, Metamod:Source + SourceMod + SoD Stats, and a small chat plugin that
 prints the ranking commands to chat because HL2DM cannot render SourceMod panels.
 
-- Image: `svk2907/hl2dm-server-2026-v1.1:latest`
+- Image: `svk2907/hl2dm-server-2026-v2.0:latest`
 - Base: `debian:trixie`, `linux/amd64`, runs as `1000:1000` (non-root)
 - Game content: ~895 MB, downloaded by SteamCMD into a volume on first start
 - Add-ons: Metamod:Source 1.12 (build 1231), SourceMod 1.12.0 (build 7264),
@@ -23,7 +23,7 @@ docker run -d --name hl2dm-server --restart unless-stopped \
   -p 127.0.0.1:27015:27015/tcp \
   -p 27005:27005/udp \
   -v hl2dm_data:/home/steam/hl2dm_server \
-  svk2907/hl2dm-server-2026-v1.1:latest
+  svk2907/hl2dm-server-2026-v2.0:latest
 ```
 
 Compose equivalent:
@@ -31,7 +31,7 @@ Compose equivalent:
 ```yaml
 services:
   hl2dm:
-    image: svk2907/hl2dm-server-2026-v1.1:latest
+    image: svk2907/hl2dm-server-2026-v2.0:latest
     container_name: hl2dm-server
     restart: unless-stopped
     init: true
@@ -121,6 +121,19 @@ limit 50, time limit 20 min, rotation
 `dm_steamlab`, `dm_underpass`, `halls3` (custom map, not shipped by SteamCMD —
 put the `.bsp` into `hl2mp/maps/` or drop it from the cycle).
 
+## Game updates in v2.0
+
+SteamCMD updates app 232370 on container startup. Online startup requires
+matching PatchVersion and ServerVersion at least `11345306` (16 December 2026).
+Newer releases are accepted. Offline mode skips the minimum version check.
+Game files remain on the volume. Back it up before upgrading.
+
+Docker health checks the process and UDP socket. To check Steam compatibility
+separately, run `sh check-version.sh hl2dm-server` on the host (Docker, curl,
+Python 3). Exit status: 0 current, 1 outdated, 2 unavailable. If outdated,
+restart the container during a maintenance window with updates enabled and
+check the version again. No automatic restart interrupts active players.
+
 ## First start and updates
 
 | Phase | What happens | Size |
@@ -206,7 +219,7 @@ SHA-256 digests in `addons-src/prepare.sh`.
 
 | | |
 |---|---|
-| Image | `svk2907/hl2dm-server-2026-v1.1:latest` |
+| Image | `svk2907/hl2dm-server-2026-v2.0:latest` |
 | Base | `debian:trixie` (Debian 13), fully upgraded at build |
 | Architecture | `linux/amd64` |
 | Steam App ID | `232370` |
@@ -219,7 +232,7 @@ SHA-256 digests in `addons-src/prepare.sh`.
 ## Upgrade and rollback
 
 ```bash
-docker pull svk2907/hl2dm-server-2026-v1.1:latest
+docker pull svk2907/hl2dm-server-2026-v2.0:latest
 docker stop hl2dm-server && docker rm hl2dm-server
 # re-run the docker run/compose command with the same volume and env file
 ```

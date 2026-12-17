@@ -2,7 +2,7 @@
 #
 # HL2DM (Half-Life 2: Deathmatch) dedicated server - Debian 13 trixie
 #
-# Image:  svk2907/hl2dm-server-2026-v1.1:latest
+# Image:  svk2907/hl2dm-server-2026-v2.0:latest
 # Source: https://github.com/svklab/hl2dm-server
 #
 # Layout, launch principles and the SRCDS_* interface are UNCHANGED from the
@@ -77,7 +77,7 @@ ENV HOME=/home/steam \
 RUN set -eux; \
     export LANG=C LC_ALL=C; \
     dpkg --add-architecture i386; \
-    apt-get -o Acquire::Retries=3 update; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
     apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; \
     apt-get -y --no-install-recommends install \
         ca-certificates \
@@ -136,7 +136,7 @@ FROM ${BASE_REF}
 
 ARG BASE_IMAGE
 ARG BASE_DIGEST=unknown
-ARG VERSION=2026-v1.1
+ARG VERSION=2026-v2.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 
@@ -149,7 +149,7 @@ LABEL org.opencontainers.image.title="HL2DM dedicated server ${VERSION}" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.licenses="Valve EULA" \
       org.opencontainers.image.source="https://github.com/svklab/hl2dm-server" \
-      org.opencontainers.image.url="https://hub.docker.com/r/svk2907/hl2dm-server-2026-v1.1" \
+      org.opencontainers.image.url="https://hub.docker.com/r/svk2907/hl2dm-server-2026-v2.0" \
       org.opencontainers.image.documentation="https://github.com/svklab/hl2dm-server" \
       org.opencontainers.image.authors="svklab" \
       org.opencontainers.image.vendor="svklab"
@@ -192,7 +192,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN set -eux; \
     export LANG=C LC_ALL=C; \
     dpkg --add-architecture i386; \
-    apt-get -o Acquire::Retries=3 update; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
     apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; \
     apt-get -y --no-install-recommends -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef install \
         ca-certificates \
@@ -213,7 +213,9 @@ RUN set -eux; \
     update-locale LANG=en_US.UTF-8; \
     apt-get -y --purge autoremove; \
     apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; \
-    apt-get -s -o Debug::NoLocking=1 full-upgrade > /tmp/apt-upgrade.txt; \
+    dpkg --audit > /tmp/apt-upgrade.txt; \
+    test ! -s /tmp/apt-upgrade.txt; \
+    LC_ALL=C apt-get -s -o Debug::NoLocking=1 full-upgrade > /tmp/apt-upgrade.txt; \
     grep -qx '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.' /tmp/apt-upgrade.txt; \
     tail -n 1 /tmp/apt-upgrade.txt; \
     rm -f /tmp/apt-upgrade.txt; \
@@ -272,7 +274,7 @@ RUN set -eux; \
 # <image> /etc/hl2dm-release` answers "which build is this and is it current?".
 RUN set -eux; \
     { \
-        echo "IMAGE=svk2907/hl2dm-server-2026-v1.1"; \
+        echo "IMAGE=svk2907/hl2dm-server-2026-v2.0"; \
         echo "VERSION=${VERSION}"; \
         echo "REVISION=${REVISION}"; \
         echo "CREATED=${CREATED}"; \
